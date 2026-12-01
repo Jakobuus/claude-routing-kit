@@ -6,6 +6,10 @@
 # session or a Codex thread would otherwise leak its identity into board presence and DMs.
 unset PASEO_AGENT_ID PASEO_AGENT_CWD CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ANTIGRAVITY_CONVERSATION_ID KIT_BOARD_NAME KIT_BOARD_SESSION KIT_BOARD_FAMILY KIT_ROLE
 
+# No test starts a background tidy by accident (run_sweep_stale calls kit-tidy --background after
+# every build); the kit-tidy tests run it in the foreground, or clear this on purpose.
+export ROUTING_KIT_TIDY=off
+
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -177,4 +181,34 @@ routed_model() {
 }
 routed_codex_list() {
   /usr/bin/jq -c '{models: ([.codex[], (.fallbacks // {} | .[] | select(startswith("gpt-")))] | unique | map({slug: .}))}' "${RK_TEST_MODELS:-$RK_TEST_ROOT/plugins/routing-kit/rules/models.json}"
+}
+
+# BSD stat -f can succeed on Linux while printing filesystem information. Select the
+# format by platform rather than treating a successful exit as a usable answer.
+_test_stat() {
+  case "$(uname -s)" in
+    Darwin) stat -f "$1" "$3" ;;
+    *) stat -c "$2" -- "$3" ;;
+  esac
+}
+test_mode() { _test_stat %Lp %a "$1"; }
+test_size() { _test_stat %z %s "$1"; }
+test_mtime() { _test_stat %m %Y "$1"; }
+test_inode() { _test_stat %i %i "$1"; }
+test_nlinks() { _test_stat %l %h "$1"; }
+
+# Names, sizes, whole-second mtimes, kinds and modes, including folders and links.
+# Read NUL-separated paths so spaces and newlines in names keep their meaning.
+test_stat_listing() {
+  /usr/bin/python3 -c 'import os, stat, sys
+for path in sys.stdin.buffer.read().split(b"\0"):
+    if path:
+        s = os.lstat(path)
+        print(repr((path, s.st_size, int(s.st_mtime), stat.S_IFMT(s.st_mode), stat.S_IMODE(s.st_mode))))'
+}
+
+# A timestamp for touch -t, or an ISO UTC time, from epoch seconds on both systems.
+test_time() {
+  /usr/bin/python3 -c 'import datetime, sys
+print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime(sys.argv[2]))' "$1" "$2"
 }

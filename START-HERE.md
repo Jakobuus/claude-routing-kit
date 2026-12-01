@@ -133,7 +133,8 @@ inside the Mac's sandbox, and Linux has no equivalent it trusts yet."
 
    It takes effect in the next terminal window they open. If they say no, nothing breaks: the
    rules in later sessions name the kit's commands by name, and the start-up hook tells the agent
-   where they live, so a session does not depend on the PATH.
+   where they live, so a session does not depend on the PATH. (Step 7b can also put a small wrapper for
+   each command in a folder that is already on the PATH, with `kit-sync commands`.)
 
 ## Step 4: Ask about their plans
 
@@ -396,7 +397,7 @@ The hook's command is the clone's full path. If they ever move the clone, run
 
 If they have their own CLAUDE.md or AGENTS.md text, move it by hand to `~/.config/routing-kit/private/rules.md` (or `$ROUTING_KIT_HOME/private/rules.md` if they set ROUTING_KIT_HOME), and empty the old file before syncing. There is no automatic adoption. Run `kit-profile set kit_rules replace` only once that file holds their full rules. The kit then keeps only the private rules file and the routing table.
 
-Run `kit-sync all --dry-run`, name the files it will touch, and ask. If they say yes, run `kit-sync all`. Codex and Antigravity get the blocks, the delegation check and media routing only through this step. `kit-sync hooks` runs `kit-selftest --hooks` and, only if it passes, marks the kit's Codex hooks trusted in `~/.codex/config.toml` (so they also run in scripted `codex exec` runs, with no `/hooks` step). If the selftest fails the trust is removed again and the command exits 1; Codex then skips the kit hooks until it passes.
+Run `kit-sync all --dry-run`, name the files it will touch, and ask. If they say yes, run `kit-sync all`. After rules, skills and hooks it runs `kit-sync commands`, which is meant for a kit that is not installed as a Claude Code plugin. It writes one small wrapper per kit command into a folder on the PATH (`~/.claude/bin` or `~/.local/bin`, or the one named with `--dir DIR`), so the commands work by name in any terminal. It never replaces a file of theirs; `kit-sync commands --undo` removes only the wrappers it wrote. Codex and Antigravity get the blocks, the delegation check and media routing only through this step. `kit-sync hooks` runs `kit-selftest --hooks` and, only if it passes, marks the kit's Codex hooks trusted in `~/.codex/config.toml` (so they also run in scripted `codex exec` runs, with no `/hooks` step). If the selftest fails the trust is removed again and the command exits 1; Codex then skips the kit hooks until it passes.
 
 For each repo they name, first run `kit-sync repo PATH --dry-run` and read the result back. Tell them: it moves the repo's CLAUDE.md text into AGENTS.md, leaves CLAUDE.md as one line that points to it, moves repo skills to `.agents/skills`, and makes one git commit. The repo must have no uncommitted changes. Run it only if they say yes. To take it back, revert that commit (`git revert`); `--undo` does not apply here.
 
@@ -438,7 +439,7 @@ Show them, briefly, that the setup check passed (only if it did), and:
    - Codex or Gemini: a copy of the kit in `~/.config/routing-kit/kit`, one line in their shell
      settings file (the PATH line, only if they agreed), and the start-up hook plus a short note in the agent's own
      settings folder (step 7);
-   - if they ran `kit-sync all`: a marked rules block in CLAUDE.md and both AGENTS.md files, the kit hooks in Codex and Antigravity hooks files, skill links in `~/.agents/skills` and `~/.claude/skills`, and in `~/.codex/config.toml` one line plus, once the hooks selftest passes, one trust table per kit hook;
+   - if they ran `kit-sync all`: a marked rules block in CLAUDE.md and both AGENTS.md files, the kit hooks in Codex and Antigravity hooks files, skill links in `~/.agents/skills` and `~/.claude/skills`, and in `~/.codex/config.toml` one line plus, once the hooks selftest passes, one trust table per kit hook, and one small wrapper per kit command in a folder on the PATH (`kit-sync all --undo` removes them);
    - the superpowers plugin, if they took it;
    - the status line, if they said yes;
    - the Paseo pill, if they said yes;
@@ -466,8 +467,12 @@ Show them, briefly, that the setup check passed (only if it did), and:
    for optional Claude database and banked-reset settings, stale readings, Jules limits,
    and the Codex/Gemini build flags and exit codes. Codex builds go through Paseo by default
    only when the profile has `"codex_build_transport": "paseo"` (default `direct`); `--paseo` and
-   `--no-paseo` override it. Build copies are deleted once their work is saved; otherwise they are kept, in
-   `retained` (see `kit-retained`) or, for refused or pending runs, in their run folder.
+   `--no-paseo` override it. A build's copy of the repo is deleted when the run ends and its work is proven to be in the
+   run's checked patch (`kit-settle`). What stays is the run's record: the patch, the report and the files the builder
+   left that the patch cannot hold (`leftovers*/`, and the builder's own commits as a git bundle). A copy is kept when its
+   work could not be proven saved or an agent may still be attached; it is never deleted automatically unless proven. The kit warns about the copies that need a look at
+   session start and in `kit-doctor`; see them with `kit-retained list --needs-look`. `kit-tidy` does the cleaning by
+   itself in the background; nothing to set up.
    Blocking guards get 10 seconds each; `hook-errors.log` entries have timestamps.
    With Gemini available, the "Exploration, big reads, web research" row uses its research model to write a
    summary of facts and decide nothing.

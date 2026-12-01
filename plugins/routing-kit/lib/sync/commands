@@ -1,0 +1,12 @@
+#!/bin/bash
+# lib/sync/commands — writes one small wrapper per kit command into a folder on PATH.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
+. "$PLUGIN_ROOT/bin/kit-common"
+kit_require_supported
+kit_require_python3
+
+kit_python3 "$PLUGIN_ROOT/lib/sync_commands.py" "$@"
+exit $?

@@ -1,51 +1,100 @@
 #!/bin/bash
-# kit-retained list
-# kit-retained prune --older-than DAYS
+# kit-retained list [--repo PATH] [--needs-look]
+# kit-retained prune --older-than DAYS [--repo PATH] [--dry-run]
 #
-# Build copies an agent worked in are never deleted by the kit itself. When a
-# run ends (or an old run is swept), its copy is moved to
-# $KIT_HOME/retained/<run name>, with a small <run name>.why file next to it
-# (when, from where, why). This command is the only thing that deletes them.
+# A build copy an agent worked in is deleted when its work is proven to be in build.patch (kit-settle).
+# When that cannot be shown, it is moved to $KIT_HOME/retained/<run name>, with a small <run name>.why
+# note next to it (when, from where, why, and a class hint: keep=agent-open or unsaved; notes from earlier
+# versions also say leftovers). What happens to it next is decided in one place, lib/tidy_policy.py, and
+# done by kit-tidy (every build and session start runs it). The hint never deletes anything: it only says
+# whether kit-tidy runs kit-settle on the copy, which proves the work is in the patch before it deletes.
 #
-#   list                      one line per retained copy: age in days, size,
-#                             name, reason; then a total.
-#   prune --older-than DAYS   delete the copies retained more than DAYS days
-#                             ago. DAYS is required: a whole number of 1 or
-#                             more, read as decimal (08 is 8); there is no
-#                             default. A copy whose age is unknown (no .why
-#                             note, or one without a plain retained_at time
-#                             that is not in the future) is never pruned.
+#   agent-open  the work was in build.patch, but an agent may still have been in the copy: kit-tidy
+#               settles it 24 hours later
+#   leftovers   the work was in build.patch and only files a patch cannot hold were in the copy: kit-tidy
+#               settles it at its next run
+#   unsaved     anything else, and any copy a settle answered "unsaved" for: never deleted automatically,
+#               at any age. So is a copy whose run record, repo, base commit or age is not known. These
+#               are "needs a look", and the session-start hook warns when any exist (especially over 10 GB).
+#               After looking, a person has two ways: kit-settle RUN-FOLDER COPY REPO BASE-COMMIT, which
+#               proves the work is in the run's patch before it deletes the copy (it needs the repo and
+#               base commit from him when the kit never recorded them; it leaves the .why note, which kit-tidy
+#               removes once the copy is gone and the note is more than 24 hours old), or prune, which deletes by age
 #
-# Only real folders directly in $KIT_HOME/retained are ever touched. The work
-# is done through an open handle on that folder, under a lock: a copy is first
-# moved into a private folder there, checked to be the one whose age was read,
-# and only then deleted. Links are never followed (lib/retained.py).
+#   list                      one line per retained copy, tab separated: age in days, disk used, name,
+#                             state (settled at the next tidy | rechecked at the next tidy | needs a
+#                             look | age unknown), reason. After them, with its whole path in place of the
+#                             name, every other workspace that needs a look: a copy a run left in its run
+#                             folder on purpose or could not finish, what a settle or prune that was
+#                             killed left in quarantine, a folder an earlier version left in .trash or
+#                             .verified. Then a total, and how many need a look and the disk they hold:
+#                             the count and KB that $KIT_HOME/cache/kept-copies.status carries. Disk used
+#                             is allocated blocks, a file with several names counted once.
+#                             --repo shows only the copies of that repo (resolved paths are compared;
+#                             a copy whose repo is unknown never matches); --needs-look only what needs
+#                             a look or has an unknown age.
+#   prune --older-than DAYS   delete the copies retained more than DAYS days ago, whatever their class
+#                             (the explicit command: the one way a copy that needs a look goes, by a
+#                             person's choice). DAYS is required: a whole number of 1 or more, read as
+#                             decimal (08 is 8); there is no default. --repo limits it to one repo,
+#                             --dry-run deletes nothing. A copy whose age is unknown (no .why note, or
+#                             one without a plain retained_at time that is not in the future) is never
+#                             deleted.
+#
+# Only real folders directly in $KIT_HOME/retained are ever touched. The work is done through an open
+# handle on that folder. A copy is taken aside the way kit-settle takes one (the same code: one rename
+# into the quarantine folder .settling, a record of what was taken written first), checked to be the very
+# folder whose age was read, and then deleted through descriptors; links are never followed
+# (lib/retained.py). A prune that is killed leaves the copy in quarantine with its record: it is listed,
+# counted for the warning, and put back under its name by the next prune or kit-tidy. When deleting had
+# already begun (a prune or a kit-settle that was cut short, or met a file it could not delete), what is
+# left is no whole copy: nothing puts it back or deletes it by itself, kit-settle --quarantined lists it as
+# partial, and the next prune whose DAYS its note reaches deletes the rest.
 # Exit: 0 done, 2 bad usage, 4 a copy could not be deleted.
 set -uo pipefail
 
 BIN_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 . "$BIN_DIR/kit-common"
 
-usage() { kit_die 2 "usage: kit-retained list | kit-retained prune --older-than DAYS"; }
+usage() { kit_die 2 "usage: kit-retained list [--repo PATH] [--needs-look] | kit-retained prune --older-than DAYS [--repo PATH] [--dry-run]"; }
 
 kit_require_python3
-LIB="$BIN_DIR/../lib/retained.py"
+LIB_DIR="$BIN_DIR/../lib"
+LIB="$LIB_DIR/retained.py"
 
 cmd="${1:-}"
 [ $# -ge 1 ] || usage
 shift
 case "$cmd" in
   list)
-    [ $# -eq 0 ] || usage
-    kit_python3 "$LIB" list "$KIT_HOME"
-    ;;
-  prune)
-    [ $# -eq 2 ] && [ "$1" = --older-than ] || usage
-    # Digits only, at most six: never handed to shell arithmetic, where 010 would be eight.
-    case "$2" in ''|*[!0-9]*|???????*) usage ;; esac
-    kit_python3 "$LIB" prune "$KIT_HOME" "$2"
+    kit_python3 "$LIB_DIR/tidy.py" list "$KIT_HOME" "$@"
     code=$?
     [ "$code" -ne 2 ] || usage
+    exit "$code"
+    ;;
+  prune)
+    # DAYS: digits only, at most six, never handed to shell arithmetic, where 010 would be eight.
+    days=""
+    rest=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --older-than)
+          [ $# -ge 2 ] && [ -z "$days" ] || usage
+          days="$2"; shift 2 ;;
+        --repo)
+          [ $# -ge 2 ] || usage
+          rest+=("$1" "$2"); shift 2 ;;
+        *) rest+=("$1"); shift ;;
+      esac
+    done
+    case "$days" in ''|*[!0-9]*|???????*) usage ;; esac
+    kit_python3 "$LIB" prune "$KIT_HOME" "$days" ${rest[@]+"${rest[@]}"}
+    code=$?
+    [ "$code" -ne 2 ] || usage
+    # What was left needs the warning file brought up to date (kit-tidy does it after its own runs).
+    dry=0
+    for word in ${rest[@]+"${rest[@]}"}; do [ "$word" != --dry-run ] || dry=1; done
+    [ "$dry" = 1 ] || kit_python3 "$LIB_DIR/tidy.py" status "$KIT_HOME" >/dev/null 2>&1 </dev/null
     exit "$code"
     ;;
   *) usage ;;

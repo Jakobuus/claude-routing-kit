@@ -32,10 +32,10 @@ kit_require_jq
 kit_require_python3
 
 case "${1:-}" in
-  resets) shift; exec python3 "$SCRIPT_DIR/../lib/quota_resets.py" "$KIT_HOME/resets.json" "$@" ;;
+  resets) shift; exec python3 -B "$SCRIPT_DIR/../lib/quota_resets.py" "$KIT_HOME/resets.json" "$@" ;;
   --pick)
     [ "$#" = 2 ] || kit_die 2 'usage: kit-quota --pick <job>'
-    exec python3 "$SCRIPT_DIR/../lib/quota_pick.py" "$SCRIPT_DIR" "$2" ;;
+    exec python3 -B "$SCRIPT_DIR/../lib/quota_pick.py" "$SCRIPT_DIR" "$2" ;;
 esac
 
 AS_JSON=0
@@ -644,34 +644,40 @@ for lane in claude codex; do
   elif [ "$lane" = claude ]; then
     resets_path=$(kit_jq -r '.claude_resets_file // ""' "$PROFILE_PATH" 2>/dev/null)
     output=$(kit_python3 - "${resets_path:-$KIT_HOME/claude-resets.json}" "$NOW" <<'PYFILE'
-import json, sys, os
+import datetime, json, sys, os
 try:
-    rows = json.load(open(os.path.expanduser(sys.argv[1])))['resets']
+    data = json.load(open(os.path.expanduser(sys.argv[1])))   # one read: counts and date from the same snapshot
+    rows = data['resets']
     if not isinstance(rows, list): raise ValueError()
     for r in rows:
         if r['type'] not in ('weekly', 'fable') or isinstance(r['expires'], bool) or not isinstance(r['expires'], (int, float)): raise ValueError()
     live = [r for r in rows if r['expires'] > int(sys.argv[2])]
     label = '+'.join(str(sum(r['type'] == t for r in live)) + t for t in ('weekly', 'fable'))
-    print(len(live), int(min(r['expires'] for r in live)) if live else '-', label)
+    # Fourth word: the ledger's own "updated" date, or - when missing or not a date.
+    try: updated = datetime.date.fromisoformat(data['updated']).isoformat()
+    except (KeyError, TypeError, ValueError): updated = '-'
+    print(len(live), int(min(r['expires'] for r in live)) if live else '-', label, updated)
 except (OSError, ValueError, KeyError, TypeError): pass
 PYFILE
 )
   else
     output=$(cd "$HOME" 2>/dev/null || cd /; codex_live_resets)
   fi
-  reset_data=$(kit_python3 - "$lane" "$output" <<'PYRESET'
+  reset_data=$(kit_python3 - "$lane" "$output" "$NOW" <<'PYRESET'
 import datetime, json, re, sys
-lane, output = sys.argv[1:]
+lane, output, now = sys.argv[1:]
 parts = output.split()
-obj = dict(available=None, next_expiry_epoch=None)
-if lane == 'claude': obj.update(weekly=None, fable=None)
+# Codex credits come live from codex app-server; Claude's are a list the owner keeps by hand,
+# so the line says so, and how old the list is once it is a week old (or its date is unreadable).
+obj = dict(available=None, next_expiry_epoch=None, source='ledger' if lane == 'claude' else 'live')
+if lane == 'claude': obj.update(weekly=None, fable=None, updated=None)
 text = '' if lane == 'claude' else ' · resets ?'
-if 2 <= len(parts) <= (3 if lane == 'claude' else 2) and parts[0].isdigit() and (parts[1] == '-' or parts[1].isdigit()):
+if 2 <= len(parts) <= (4 if lane == 'claude' else 2) and parts[0].isdigit() and (parts[1] == '-' or parts[1].isdigit()):
     n = int(parts[0]); expiry = None if parts[1] == '-' else int(parts[1])
     obj.update(available=n, next_expiry_epoch=expiry)
     detail = []
     if lane == 'claude':
-        label = parts[2] if len(parts) == 3 else ''
+        label = parts[2] if len(parts) >= 3 else ''
         for key in ('weekly', 'fable'):
             match = re.search(r'(?:^|\+)([0-9]+)' + key + r'(?:$|\+)', label)
             obj[key] = int(match[1]) if match else 0
@@ -680,6 +686,16 @@ if 2 <= len(parts) <= (3 if lane == 'claude' else 2) and parts[0].isdigit() and 
         try: date = datetime.datetime.fromtimestamp(expiry).strftime('%d %b').lstrip('0')
         except (ValueError, OverflowError, OSError): date = ''
         if date: detail = [', '.join(detail) + ('; ' if detail else '') + 'next expires ' + date]
+    if lane == 'claude':
+        age = None
+        try:
+            updated = datetime.date.fromisoformat(parts[3]) if len(parts) == 4 else None
+            if updated:
+                obj['updated'] = updated.isoformat()
+                age = (datetime.datetime.fromtimestamp(int(now), datetime.timezone.utc).date() - updated).days
+        except (ValueError, OverflowError, OSError): pass
+        note = 'hand-kept list' + (', age unknown' if age is None else ', %dd old' % age if age >= 7 else '')
+        detail = [(detail[0] + '; ' if detail else '') + note]
     text = ''
     if n:
         text = ' · ' + str(n) + (' reset banked' if n == 1 else ' resets banked')

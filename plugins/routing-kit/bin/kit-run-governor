@@ -1,0 +1,27 @@
+#!/bin/bash
+# kit-run-governor — progress governor for long unattended runs. Compares quota
+# SPENT (kit-quota --json, weekly percent points) against work DELIVERED
+# (a contract's progress_cmd) and says STOP when the run stalls or burns faster
+# than it delivers. A watchdog that only checks "alive" misses that.
+#
+#   kit-run-governor init   --contract FILE [--force]
+#   kit-run-governor check  --contract FILE        # one line; exit 0 OK, 3 STOP
+#   kit-run-governor resume --contract FILE [--new-budget-window]
+#   kit-run-governor status --contract FILE
+#
+# Exit codes: 0 ok, 2 bad input or contract, 3 STOP, 4 kit-quota or progress_cmd failed.
+# Test overrides: KIT_QUOTA_CMD, KIT_RUN_GOVERNOR_NOW, KIT_RUN_GOVERNOR_CURL.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+. "$SCRIPT_DIR/kit-common"
+kit_require_supported
+kit_require_python3
+
+case "${1:-}" in
+  -h|--help|help)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0 ;;
+esac
+
+exec "$KIT_PYTHON3_BIN" -B -I "$SCRIPT_DIR/../lib/run_governor.py" "$SCRIPT_DIR" "$@"

@@ -117,7 +117,7 @@ def dispatch(agent, event):
             if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
                 raise ValueError('invalid check name')
             script = str(Path(os.environ.get('KIT_HOOK_CHECKS', str(base))) / (name + '.py'))
-            command = [sys.executable, '-I', script]
+            command = [sys.executable, '-B', '-I', script]
             if not Path(script).exists() and Path(script).with_suffix('.sh').is_file():
                 command = ['bash', str(Path(script).with_suffix('.sh'))]
             stdout = run_check(command, json.dumps(common).encode(), timeout(entry)).decode()

@@ -155,6 +155,8 @@ src=$(mk_src_repo)
 home=$(mktmp)
 out=$(env ROUTING_KIT_HOME="$home" bash -c ". \"$EXPORT_SH\"; run_export \"$src\" leakcheck")
 wt="$out/wt"
+# export-refs was read only by what kit-settle replaced: nothing writes it any more; export-base is still there
+assert_eq "no yes" "$([ -e "$out/export-refs" ] && echo yes || echo no) $([ -s "$out/export-base" ] && echo yes || echo no)" "run_export writes export-base and no export-refs"
 if [ -e "$wt/.git/logs" ]; then
   fail "wt/.git/logs still exists after export (its reflog can name the source and the local identity)"
 else
@@ -446,13 +448,22 @@ chmod 000 "$run/wt/ro/deep/deeper/f.txt"
 chmod 555 "$run/wt/ro/deep/deeper"
 chmod 500 "$run/wt/ro/deep"
 chmod 000 "$run/wt/ro"
-chmod 000 "$run/home/ro-home"
+chmod 300 "$run/home/ro-home"
 chmod 555 "$run/wt/.git"
+# a folder that cannot be opened at all (mode 000). Giving it its owner's access would mean changing a mode
+# by name, and a name can be swapped for something else in that moment; where the system has no descriptor
+# for such a folder (macOS) it is left, mode unchanged, and the rest of the cleanup goes on (review 3,
+# finding 10). An empty one needs no opening and goes.
+mkdir -p "$run/cfg/closed/in" "$run/tmp/closed-empty"; chmod 000 "$run/cfg/closed" "$run/tmp/closed-empty"
 out=$(cleanup_run "$home" "$run")
 assert_contains "$out" "exit=0" "run_cleanup exits 0 with read-only dirs around"
 left=""
-for d in wt home cfg tmp; do [ -e "$run/$d" ] && left="$left $d"; done
-assert_eq "" "$left" "read-only dirs inside wt/home are still removed"
+for d in wt home tmp; do [ -e "$run/$d" ] && left="$left $d"; done
+assert_eq "" "$left" "read-only dirs inside wt/home/tmp are still removed (modes 500, 555, 300; 000 when empty)"
+case "$(uname)" in
+  Darwin) assert_eq "0" "$(test_mode "$run/cfg/closed" 2>/dev/null)" "a folder of mode 000 with something in it is left as it is: its mode is not changed by name" ;;
+  *) assert_eq "no" "$([ -e "$run/cfg" ] && echo yes || echo no)" "a folder of mode 000 is removed through a descriptor of its own" ;;
+esac
 chmod -R u+rwx "$run" 2>/dev/null
 if [ -f "$outside/keep.txt" ] && [ "$(cat "$outside/keep.txt")" = precious ]; then pass; else fail "a symlink inside wt led run_cleanup out of the run dir"; fi
 if [ -x "$outside/keep.txt" ]; then fail "chmod -R followed a symlink out of the run dir (made the outside file executable)"; else pass; fi
@@ -660,14 +671,293 @@ ln -s "$ext" "$og/wt/dirlink"
 out=$(bash -c '. "$1"; run_build_patch "$2"; echo "exit=$?"' _ "$EXPORT_SH" "$og/wt" 2>&1)
 assert_eq "exit=0" "$out" "a git with --attr-source allows symlinks to directories"
 
+# --- staging skips regenerable folders the export did not hold ----------------------------------------
+# A folder named like installed dependencies or a cache (node_modules, .venv, __pycache__ ...) that the
+# export list names nothing in is treated as if it were not there: never scanned, copied, staged or
+# counted. Everything else stays as strict as before. Both staging functions, side by side.
+# pr_repo [TRACK_CACHE] -- a source repo that ignores node_modules; with an argument it also tracks .cache/kept.txt
+pr_repo() {
+  local d
+  d=$(mk_src_repo)
+  printf '%s\n' 'ignored.local' 'node_modules/' '.venv/' '__pycache__/' > "$d/.gitignore"
+  if [ -n "${1:-}" ]; then mkdir -p "$d/.cache"; echo kept > "$d/.cache/kept.txt"; git -C "$d" add .cache/kept.txt; fi
+  git -C "$d" add .gitignore; git -C "$d" commit -q -m regen
+  echo "$d"
+}
+# new_run NAME [TRACK_CACHE] -- sets PR_SRC, PR_HOME, PR_RUN, PR_BASE (a fresh export of a fresh repo)
+new_run() {
+  PR_SRC=$(pr_repo "${2:-}"); PR_HOME=$(mktmp)
+  PR_RUN=$(env ROUTING_KIT_HOME="$PR_HOME" bash -c ". \"$EXPORT_SH\"; run_export \"$PR_SRC\" $1")
+  PR_BASE=$(git -C "$PR_SRC" rev-parse HEAD)
+}
+# stage inplace|fresh -- stages PR_RUN's copy, prints "exit=N" after any message; build.patch is PR_RUN/build.patch
+stage() {
+  if [ "$1" = inplace ]; then
+    run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" bash -c '. "$1"; run_build_patch "$2"; echo "exit=$?"' _ "$EXPORT_SH" "$PR_RUN/wt" 2>&1
+  else
+    run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" bash -c '. "$1"; run_build_patch_fresh "$2" "$3" "$4"; echo "exit=$?"' _ "$EXPORT_SH" "$PR_RUN/wt" "$PR_SRC" "$PR_BASE" 2>&1
+  fi
+}
+patch_names() { grep '^diff --git' "$PR_RUN/build.patch" 2>/dev/null | sed 's/^diff --git a\///; s/ b\/.*//' | tr '\n' ' '; }
+host_file() { local h; h=$(mktmp); echo host-secret > "$h/host.txt"; echo "$h/host.txt"; }
+
+for fn in inplace fresh; do
+  # the 28 Nov failure: npm install leaves hard-linked binaries
+  new_run pk-hl-$fn; hf=$(host_file)
+  mkdir -p "$PR_RUN/wt/node_modules/esbuild/bin" "$PR_RUN/wt/node_modules/@esbuild/darwin-arm64/bin"
+  ln "$hf" "$PR_RUN/wt/node_modules/esbuild/bin/esbuild"; ln "$hf" "$PR_RUN/wt/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+  echo work > "$PR_RUN/wt/new.txt"
+  assert_eq "exit=0" "$(preflight "$PR_RUN/wt")" "hard links under an unexported node_modules pass the preflight"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: hard links under an unexported node_modules do not stop the patch"
+  assert_eq "new.txt " "$(patch_names)" "$fn: the patch holds the build's work and nothing under node_modules"
+  assert_eq "host-secret" "$(cat "$hf")" "$fn: the linked host file is untouched"
+  case "$(cat "$PR_RUN/build.patch")" in *host-secret*) fail "$fn: the linked file's content reached the patch" ;; *) pass ;; esac
+
+  # the same file anywhere else is refused as before
+  new_run pk-hl-out-$fn; hf=$(host_file)
+  mkdir -p "$PR_RUN/wt/src"; ln "$hf" "$PR_RUN/wt/src/linked.txt"
+  out=$(stage $fn); assert_contains "$out" "exit=4" "$fn: a hard-linked file outside a regenerable folder is still refused"
+  [ ! -e "$PR_RUN/build.patch" ] && pass || fail "$fn: a refusal leaves no build.patch"
+  new_run pk-hl-vendor-$fn; hf=$(host_file)
+  mkdir -p "$PR_RUN/wt/vendor/node_modules"; echo t > "$PR_RUN/wt/vendor/tracked.txt"; ln "$hf" "$PR_RUN/wt/vendor/linked.txt"
+  assert_contains "$(stage $fn)" "exit=4" "$fn: a hard link next to a node_modules is still refused"
+
+  # a regenerable-named folder the export names files in gets every check
+  new_run pk-hl-tracked-$fn 1; hf=$(host_file)
+  ln "$hf" "$PR_RUN/wt/.cache/linked.bin"
+  assert_contains "$(preflight "$PR_RUN/wt")" "exit=4" "a hard link in a .cache the export holds files in is refused by the preflight"
+  assert_contains "$(stage $fn)" "exit=4" "$fn: a hard link in a .cache the export holds files in is refused"
+  new_run pk-cache-ok-$fn 1; mkdir -p "$PR_RUN/wt/.cache/node_modules"; ln "$(host_file)" "$PR_RUN/wt/.cache/node_modules/linked.bin"
+  echo changed > "$PR_RUN/wt/.cache/kept.txt"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: ... while a node_modules inside it is skipped, and the tracked file's change is staged"
+  assert_eq ".cache/kept.txt " "$(patch_names)" "$fn: only the tracked file is in the patch"
+
+  # the copy's .gitignore cannot bring the folder back
+  new_run pk-unignore-$fn
+  mkdir -p "$PR_RUN/wt/node_modules/p" "$PR_RUN/wt/.venv"; echo js > "$PR_RUN/wt/node_modules/p/i.js"; echo py > "$PR_RUN/wt/.venv/cfg"
+  echo ignored.local > "$PR_RUN/wt/.gitignore"; echo '!node_modules' >> "$PR_RUN/wt/.gitignore"; echo work > "$PR_RUN/wt/new.txt"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: a copy that dropped the ignore rule still stages"
+  assert_eq ".gitignore new.txt " "$(patch_names)" "$fn: with the ignore rule gone, nothing of node_modules or .venv is in the patch"
+
+  # FIFO and nested git inside, and outside
+  new_run pk-fifo-$fn
+  mkdir -p "$PR_RUN/wt/node_modules/p/.git" "$PR_RUN/wt/node_modules/q"; mkfifo "$PR_RUN/wt/node_modules/q/pipe"
+  echo work > "$PR_RUN/wt/new.txt"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: a FIFO and a nested .git inside an unexported node_modules are not refused"
+  assert_eq "new.txt " "$(patch_names)" "$fn: ... and nothing of them is in the patch"
+  new_run pk-fifo-out-$fn; mkfifo "$PR_RUN/wt/pipe"
+  assert_contains "$(stage $fn)" "exit=4" "$fn: a FIFO outside is refused"
+  new_run pk-git-out-$fn; mkdir -p "$PR_RUN/wt/pkg/.git"
+  assert_contains "$(stage $fn)" "exit=4" "$fn: a nested .git outside is refused"
+
+  # growth: the folder is not counted, the rest is
+  new_run pk-grow-$fn
+  mkdir -p "$PR_RUN/wt/.venv"; dd if=/dev/zero of="$PR_RUN/wt/.venv/big.bin" bs=1048576 count=4 2>/dev/null
+  assert_eq "exit=0" "$(ROUTING_KIT_MAX_GROWTH_MB=1 stage $fn)" "$fn: 4 MB under an unexported .venv is not growth (cap 1 MB)"
+  new_run pk-grow-out-$fn; dd if=/dev/zero of="$PR_RUN/wt/big.bin" bs=1048576 count=4 2>/dev/null
+  out=$(ROUTING_KIT_MAX_GROWTH_MB=1 stage $fn); assert_contains "$out" "exit=4" "$fn: the same 4 MB outside is refused"
+
+  # a link with a regenerable name is not a folder: not skipped, not followed
+  new_run pk-link-$fn; ext=$(mktmp); echo outside-secret > "$ext/secret.txt"
+  ln -s "$ext" "$PR_RUN/wt/node_modules"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: a link named node_modules is staged as a link"
+  assert_eq "node_modules " "$(patch_names)" "$fn: the patch holds the link itself"
+  assert_contains "$(cat "$PR_RUN/build.patch")" "new file mode 120000" "$fn: as a symlink entry"
+  case "$(cat "$PR_RUN/build.patch")" in *outside-secret*) fail "$fn: a link named node_modules was followed" ;; *) pass ;; esac
+
+  # a new folder that is named like a dependency folder but holds the build's own files: left out (accepted)
+  new_run pk-newvenv-$fn; mkdir -p "$PR_RUN/wt/venv"; echo 'print(1)' > "$PR_RUN/wt/venv/x.py"; echo work > "$PR_RUN/wt/new.txt"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: a new venv/ with hand-written files stages"
+  assert_eq "new.txt " "$(patch_names)" "$fn: its files are not in the patch (such names are for generated content)"
+
+  # hundreds of cache folders
+  new_run pk-many-$fn; i=0
+  while [ "$i" -lt 600 ]; do mkdir -p "$PR_RUN/wt/pkg$i/__pycache__"; echo b > "$PR_RUN/wt/pkg$i/__pycache__/m.pyc"; i=$((i + 1)); done
+  echo work > "$PR_RUN/wt/new.txt"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: 600 __pycache__ folders stage"
+  assert_eq "new.txt " "$(patch_names)" "$fn: ... and none of them is in the patch"
+  assert_eq "exit=0" "$(preflight "$PR_RUN/wt")" "600 __pycache__ folders pass the preflight"
+
+  # a folder the base commit names a file in is the repo's own, whatever a list in the run dir says: the
+  # repo's files come from the commit (review 2, finding 9), so an agent cannot get a tracked folder skipped
+  # or an untracked one checked by writing there
+  new_run pk-forged-$fn 1; echo changed > "$PR_RUN/wt/.cache/kept.txt"; : > "$PR_RUN/export-files"
+  assert_eq "exit=0" "$(stage $fn)" "$fn: an emptied export list in the run dir changes nothing"
+  assert_eq ".cache/kept.txt " "$(patch_names)" "$fn: ... the tracked file inside .cache is still staged"
+done
+# the base commit cannot be read (no pristine git directory next to the copy): nothing is skipped
+new_run pk-nobase; hf=$(host_file)
+mkdir -p "$PR_RUN/wt/node_modules/esbuild"; ln "$hf" "$PR_RUN/wt/node_modules/esbuild/esbuild"
+assert_eq "exit=0" "$(preflight "$PR_RUN/wt")" "with the base commit at hand the hard link under node_modules is skipped"
+mv "$PR_RUN/git.pristine" "$PR_RUN/git.pristine.away"
+assert_contains "$(preflight "$PR_RUN/wt")" "exit=4" "without the base commit nothing is skipped"
+
+# a skipped folder under a parent whose name is written decomposed (e + combining accent): git precomposes
+# the names it reads, so a literal exclude in the on-disk bytes used to miss it and stage the folder
+dec=$(printf 'e\xcc\x81')
+new_run pk-nfd; hf=$(host_file)
+mkdir -p "$PR_RUN/wt/$dec/node_modules"; ln "$hf" "$PR_RUN/wt/$dec/node_modules/linked.js"; echo js > "$PR_RUN/wt/$dec/node_modules/i.js"
+echo ignored.local > "$PR_RUN/wt/.gitignore"; echo work > "$PR_RUN/wt/new.txt"
+out=$(stage inplace)
+case "$(grep -c host-secret "$PR_RUN/build.patch" 2>/dev/null) $(patch_names)" in 0\ *node_modules*|[1-9]*) fail "a decomposed parent name let a skipped folder into the patch" ;; *) pass ;; esac
+assert_eq "exit=0" "$out" "a decomposed parent name: staging still works"
+# the same folder, but git is made to stage it anyway: the index check refuses, nothing is written
+new_run pk-guard; hf=$(host_file)
+mkdir -p "$PR_RUN/wt/node_modules/p"; ln "$hf" "$PR_RUN/wt/node_modules/p/linked.js"; echo ignored.local > "$PR_RUN/wt/.gitignore"; echo work > "$PR_RUN/wt/new.txt"
+out=$(run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" bash -c '. "$1"; eval "real_$(declare -f kit_git)"; kit_git() { local a x=(); for a in "$@"; do case "$a" in --pathspec-from-file=-|--pathspec-file-nul) ;; *) x+=("$a") ;; esac; done; real_kit_git "${x[@]}"; }; run_build_patch "$2"; echo "exit=$?"' _ "$EXPORT_SH" "$PR_RUN/wt" 2>&1)
+assert_contains "$out" "exit=4" "git staging a skipped folder anyway: refused"
+assert_contains "$out" "could not stage the build patch" "... with the usual message"
+[ ! -e "$PR_RUN/build.patch" ] && pass || fail "... and no build.patch is written"
+# review 2, finding 10: the list of what is staged comes from git. When git fails to give it, the check has
+# not passed: no patch is written (an empty listing from a failed git used to count as "nothing staged there").
+new_run pk-listfail; mkdir -p "$PR_RUN/wt/node_modules/p"; echo js > "$PR_RUN/wt/node_modules/p/i.js"; echo work > "$PR_RUN/wt/new.txt"
+out=$(run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" bash -c '. "$1"; eval "real_$(declare -f kit_git)"; kit_git() { case " $* " in *" diff --cached --name-only "*) return 1 ;; esac; real_kit_git "$@"; }; run_build_patch "$2"; echo "exit=$?"' _ "$EXPORT_SH" "$PR_RUN/wt" 2>&1)
+assert_contains "$out" "exit=4" "a git that cannot list what is staged: the staging fails"
+[ ! -e "$PR_RUN/build.patch" ] && pass || fail "... and no build.patch is written"
+# `git add` exits 1 with a note when a folder named on its command line is ignored. Only that note, whole,
+# is tolerated: its first line, then at least one path, each a skipped folder, and nothing else. What git
+# prints is pinned here: with advice.addIgnoredFile=false (as staging runs it) there are no hint: lines.
+pin=$(mktmp); git -C "$pin" init -q; echo 'node_modules/' > "$pin/.gitignore"; mkdir -p "$pin/node_modules/p" "$pin/a b/node_modules"; echo j > "$pin/node_modules/p/i.js"; echo j > "$pin/a b/node_modules/i.js"
+out=$(printf '%s\0' ':(exclude,literal)node_modules' ':(exclude,literal)a b/node_modules' | env -i PATH=/usr/bin:/bin HOME=/var/empty/none GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$pin" -c advice.addIgnoredFile=false add -A --pathspec-from-file=- --pathspec-file-nul 2>&1 >/dev/null; echo "rc=$?")
+assert_eq "The following paths are ignored by one of your .gitignore files:
+a b/node_modules
+node_modules
+rc=1" "$out" "what git prints for ignored exclude pathspecs with the advice off: the first line and the paths, nothing else, exit 1"
+# fake_add ERR -- run_build_patch with a `git add -A` that stages nothing, prints ERR and exits 1
+fake_add() {
+  run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" FAKE_ERR="$1" bash -c '. "$1"; eval "real_$(declare -f kit_git)"; kit_git() { case " $* " in *" add -A "*) [ -z "$FAKE_ERR" ] || printf "%s\n" "$FAKE_ERR" >&2; return 1 ;; esac; real_kit_git "$@"; }; run_build_patch "$2"; echo "exit=$?"' _ "$EXPORT_SH" "$PR_RUN/wt" 2>&1 | tail -n 1
+}
+new_run pk-note; mkdir -p "$PR_RUN/wt/node_modules/p" "$PR_RUN/wt/src/.venv" "$PR_RUN/wt/src/real"; echo js > "$PR_RUN/wt/node_modules/p/i.js"; echo v > "$PR_RUN/wt/src/.venv/cfg"
+head1="The following paths are ignored by one of your .gitignore files:"
+assert_eq "exit=0" "$(fake_add "$head1
+node_modules")" "the note with one skipped folder is tolerated"
+assert_eq "exit=0" "$(fake_add "$head1
+node_modules
+src/.venv")" "the note with two skipped folders is tolerated"
+assert_eq "exit=4" "$(fake_add "$head1")" "the note's first line with no path under it is a failed staging"
+assert_eq "exit=4" "$(fake_add "$head1
+node_modules
+hint: Use -f if you really want to add them.")" "a hint: line is not part of the note staging asks for: a failed staging"
+assert_eq "exit=4" "$(fake_add "$head1
+src/real")" "a listed path that is not a skipped folder is a failed staging"
+assert_eq "exit=4" "$(fake_add "$head1
+node_modules
+error: unable to index file new.txt")" "any other line beside the note is a failed staging"
+assert_eq "exit=4" "$(fake_add "$head1
+
+node_modules")" "an empty line inside the note is a failed staging"
+assert_eq "exit=4" "$(fake_add "")" "exit 1 with nothing printed is a failed staging"
+# a case variant of a regenerable name is not a regenerable folder: scanned in full, hard link refused
+new_run pk-case; hf=$(host_file)
+mkdir -p "$PR_RUN/wt/Node_Modules/p"; ln "$hf" "$PR_RUN/wt/Node_Modules/p/linked.js"
+assert_contains "$(stage inplace)" "exit=4" "Node_Modules is not skipped (names match by exact case): its hard link is refused"
+# growth: a 30 MB file hard-linked between two skipped folders is counted off once, not twice
+new_run pk-grow-twice; mkdir -p "$PR_RUN/wt/node_modules/a" "$PR_RUN/wt/.venv"
+dd if=/dev/zero of="$PR_RUN/wt/node_modules/a/big.bin" bs=1048576 count=30 2>/dev/null; ln "$PR_RUN/wt/node_modules/a/big.bin" "$PR_RUN/wt/.venv/big.bin"
+dd if=/dev/zero of="$PR_RUN/wt/real-growth.bin" bs=1048576 count=30 2>/dev/null
+out=$(ROUTING_KIT_MAX_GROWTH_MB=20 preflight "$PR_RUN/wt")
+assert_contains "$out" "exit=4" "30 MB hard-linked between two skipped folders does not hide 30 MB of growth beside them (cap 20 MB)"
+assert_contains "$out" "grew by more than 20 MB" "... and it is the growth that is named"
+new_run pk-grow-skipped-only; mkdir -p "$PR_RUN/wt/node_modules/a" "$PR_RUN/wt/.venv"
+dd if=/dev/zero of="$PR_RUN/wt/node_modules/a/big.bin" bs=1048576 count=30 2>/dev/null; ln "$PR_RUN/wt/node_modules/a/big.bin" "$PR_RUN/wt/.venv/big.bin"
+assert_eq "exit=0" "$(ROUTING_KIT_MAX_GROWTH_MB=20 preflight "$PR_RUN/wt")" "the skipped folders alone are still not counted"
+# a tracked non-ASCII name still stages as a change, not as a delete and an add
+src_u=$(mk_src_repo); echo u > "$src_u/$(printf '\xc3\xa9').txt"; git -C "$src_u" add -A; git -C "$src_u" commit -q -m u
+PR_SRC=$src_u; PR_HOME=$(mktmp); PR_RUN=$(env ROUTING_KIT_HOME="$PR_HOME" bash -c ". \"$EXPORT_SH\"; run_export \"$src_u\" uni"); PR_BASE=$(git -C "$src_u" rev-parse HEAD)
+echo changed >> "$PR_RUN/wt/$(printf '\xc3\xa9').txt"
+assert_eq "exit=0" "$(stage inplace)" "a tracked file with an accent in its name stages"
+assert_eq "1" "$(grep -c '^diff --git' "$PR_RUN/build.patch")" "... as one change"
+assert_contains "$(cat "$PR_RUN/build.patch")" "+changed" "... not as a deletion and a new file"
+assert_eq "exit=0" "$(stage fresh)" "... and the fresh staging agrees"
+assert_eq "1" "$(grep -c '^diff --git' "$PR_RUN/build.patch")" "... also as one change"
+
+# git's note that an excluded folder is ignored is tolerated; a real failure beside it is not
+new_run pk-realfail; mkdir -p "$PR_RUN/wt/node_modules/p"; echo js > "$PR_RUN/wt/node_modules/p/i.js"
+echo secret > "$PR_RUN/wt/unreadable.txt"; chmod 000 "$PR_RUN/wt/unreadable.txt"
+out=$(stage inplace); chmod 644 "$PR_RUN/wt/unreadable.txt"
+assert_contains "$out" "could not stage the build patch" "an unreadable file is a failed staging even when an ignored folder is excluded beside it"
+[ ! -e "$PR_RUN/build.patch" ] && pass || fail "that failure leaves no build.patch"
+# the preflight reports what it refuses even when a regenerable folder sits next to it
+new_run pk-both; hf=$(host_file)
+mkdir -p "$PR_RUN/wt/node_modules/e" "$PR_RUN/wt/lib"; ln "$hf" "$PR_RUN/wt/node_modules/e/e"; ln "$hf" "$PR_RUN/wt/lib/l"
+pf_out=$(preflight "$PR_RUN/wt"); assert_contains "$pf_out" "exit=4" "one bad file outside and one inside node_modules: refused"
+assert_contains "$pf_out" "lib/l" "... and the refusal names the file outside"
+# folder names with glob characters are matched literally by the scans
+new_run pk-glob; hf=$(host_file)
+mkdir -p "$PR_RUN/wt/a[b]/node_modules" "$PR_RUN/wt/a[b]/pkg" "$PR_RUN/wt/aXb"
+echo k > "$PR_RUN/wt/aXb/f.txt"; ln "$hf" "$PR_RUN/wt/a[b]/node_modules/h"
+assert_eq "exit=0" "$(preflight "$PR_RUN/wt")" "a skipped folder under a folder with glob characters in its name"
+ln "$hf" "$PR_RUN/wt/aXb/h2"
+assert_contains "$(preflight "$PR_RUN/wt")" "exit=4" "a hard link in a sibling that only a wrong pattern would skip is refused"
+
+# an old git (no --attr-source): the symlink-to-directory scan skips the folder too; a dir link elsewhere is still refused
+new_run pk-oldgit; ext=$(mktmp)
+mkdir -p "$PR_RUN/wt/node_modules/p"; ln -s "$ext" "$PR_RUN/wt/node_modules/p/workspace-link"; echo work > "$PR_RUN/wt/new.txt"
+out=$(old_git_build "$PR_RUN/wt"); assert_eq "exit=0" "$out" "an old git: a directory link inside an unexported node_modules is fine"
+new_run pk-oldgit2; ln -s "$ext" "$PR_RUN/wt/dirlink"
+assert_contains "$(old_git_build "$PR_RUN/wt")" "exit=4" "an old git: a directory link anywhere else is refused"
+
+# a git without --pathspec-from-file: the excludes go on the command line instead
+old_pathspec_build() { # WT -- run_build_patch with a kit_git whose `add -h` does not know --pathspec-from-file
+  bash -c '. "$1"; eval "real_$(declare -f kit_git)"; kit_git() { case " $* " in *" add -h "*) echo "usage: git add [<options>]"; return 129 ;; *" --pathspec-from-file"*) echo "unknown option" >&2; return 129 ;; esac; real_kit_git "$@"; }; run_build_patch "$2"; echo "exit=$?"' _ "$EXPORT_SH" "$1" 2>&1
+}
+new_run pk-oldpath; mkdir -p "$PR_RUN/wt/node_modules/p" "$PR_RUN/wt/src/__pycache__"; echo js > "$PR_RUN/wt/node_modules/p/i.js"; echo b > "$PR_RUN/wt/src/__pycache__/m.pyc"
+echo '!node_modules' >> "$PR_RUN/wt/.gitignore"; echo work > "$PR_RUN/wt/new.txt"
+assert_eq "exit=0" "$(old_pathspec_build "$PR_RUN/wt")" "a git without --pathspec-from-file still stages"
+assert_eq ".gitignore new.txt " "$(patch_names)" "... with the folders left out on the command line"
+
+# run_build_patch_fresh does not copy the folders at all
+new_run pk-nocopy; hf=$(host_file)
+mkdir -p "$PR_RUN/wt/node_modules/p" "$PR_RUN/wt/src/.venv" "$PR_RUN/wt/src/real"; echo js > "$PR_RUN/wt/node_modules/p/i.js"; echo v > "$PR_RUN/wt/src/.venv/cfg"; echo r > "$PR_RUN/wt/src/real/r.txt"
+listing=$(mktmp)/listing
+run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" LISTING="$listing" bash -c '. "$1"; eval "real_$(declare -f run_preflight_wt)"; run_preflight_wt() { (cd "$1" && find . -path ./.git -prune -o -print | sort) > "$LISTING"; real_run_preflight_wt "$@"; }; run_build_patch_fresh "$2" "$3" "$4"' _ "$EXPORT_SH" "$PR_RUN/wt" "$PR_SRC" "$PR_BASE" >/dev/null 2>&1
+assert_contains "$(cat "$listing")" "./src/real/r.txt" "the scratch tree has the build's files"
+case "$(cat "$listing")" in *node_modules*|*.venv*) fail "the scratch tree holds a skipped folder ($(grep -c . "$listing") entries)" ;; *) pass ;; esac
+
+# The staging scratch folder (a full copy of the tree) is removed on every exit of run_build_patch_fresh,
+# under set -u as the builders run it: after a successful staging and after a refused one.
+new_run pk-scratch-ok; echo work > "$PR_RUN/wt/new.txt"
+out=$(run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" bash -c 'set -u; . "$1"; run_build_patch_fresh "$2" "$3" "$4"; echo "exit=$?"' _ "$EXPORT_SH" "$PR_RUN/wt" "$PR_SRC" "$PR_BASE" 2>&1)
+assert_eq "exit=0" "$out" "a staging under set -u succeeds and prints nothing (no unbound scratch)"
+assert_eq "" "$(find "$PR_HOME/scratch" -mindepth 1 -maxdepth 1 -name 'kit-build-git.*' 2>/dev/null)" "no staging scratch folder is left after a successful staging"
+new_run pk-scratch-bad; hf=$(host_file); echo work > "$PR_RUN/wt/new.txt"; ln "$hf" "$PR_RUN/wt/hard.txt"
+out=$(run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" bash -c 'set -u; . "$1"; run_build_patch_fresh "$2" "$3" "$4"; echo "exit=$?"' _ "$EXPORT_SH" "$PR_RUN/wt" "$PR_SRC" "$PR_BASE" 2>&1)
+assert_contains "$out" "exit=4" "a staging that is refused (a hard-linked file) fails"
+assert_eq "" "$(find "$PR_HOME/scratch" -mindepth 1 -maxdepth 1 -name 'kit-build-git.*' 2>/dev/null)" "no staging scratch folder is left after a refused staging"
+case "$out" in *unbound*) fail "the cleanup trap reported an unbound variable: $out" ;; *) pass ;; esac
+
 # Starting an export sweeps only old staging directories.
 home=$(mktmp)
 src=$(mk_src_repo)
-mkdir -p "$home/scratch/kit-build-git.old" "$home/scratch/kit-build-git.fresh"
-touch -t 200001010000 "$home/scratch/kit-build-git.old"
+mkdir -p "$home/scratch/kit-build-git.oLd001/git" "$home/scratch/kit-build-git.fRe5h1" "$home/scratch/kit-build-git.live01"
+echo $$ > "$home/scratch/kit-build-git.live01/owner.pid"
+touch -t 200001010000 "$home/scratch/kit-build-git.oLd001" "$home/scratch/kit-build-git.live01"
 env ROUTING_KIT_HOME="$home" bash -c '. "$1"; run_export "$2" sweep >/dev/null' _ "$EXPORT_SH" "$src"
-[ ! -e "$home/scratch/kit-build-git.old" ] && pass || fail 'old scratch survived build start'
-[ -d "$home/scratch/kit-build-git.fresh" ] && pass || fail 'fresh scratch swept'
+[ ! -e "$home/scratch/kit-build-git.oLd001" ] && pass || fail 'old scratch survived build start'
+[ -d "$home/scratch/kit-build-git.fRe5h1" ] && pass || fail 'fresh scratch swept'
+[ -d "$home/scratch/kit-build-git.live01" ] && pass || fail 'old scratch of a live owner swept'
+
+# review 3, finding 3: the sweeps never read names by lines. A stale folder whose name holds a newline was
+# read as two paths, and the second ("victim") was deleted in the caller's working directory. Every sweep
+# deletes only folders whose whole name is one the kit itself makes, under the kit home, by absolute path.
+home=$(mktmp); here=$(mktmp); src=$(mk_src_repo)
+nl='
+'
+mkdir -p "$home/scratch/kit-build-git.aaaaaa${nl}victim" "$home/head-${nl}victi" "$home/settle-${nl}victim1" "$home/runs/old-run${nl}victim/wt" \
+  "$home/scratch/kit-build-git.old" "$home/scratch/kit-build-git.abc de" "$home/head-toolong1" "$home/settle-UPPER123" "$home/settle-abc" \
+  "$home/scratch/kit-build-git.aaaaaa" "$home/head-bBbB12" "$home/settle-ab_12cde" "$home/runs/victim/wt"
+for v in victim victi victim1 kit-build-git.aaaaaa head- settle- old-run; do mkdir -p "$here/$v"; echo precious > "$here/$v/f"; done
+echo precious > "$home/runs/victim/wt/f"
+find "$home/scratch" "$home/runs" -mindepth 1 -maxdepth 1 -exec touch -t 200001010000 {} +
+find "$home" -mindepth 1 -maxdepth 1 \( -name 'head-*' -o -name 'settle-*' \) -exec touch -t 200001010000 {} +
+touch "$home/runs/victim"   # a young run folder beside the oddly named old one
+( cd "$here" && env ROUTING_KIT_HOME="$home" bash -c '. "$1"; run_export "$2" sweep >/dev/null' _ "$EXPORT_SH" "$src" )
+assert_eq "precious precious precious precious precious precious precious" "$(cat "$here"/*/f | tr '\n' ' ' | sed 's/ $//')" "a stale folder with a newline in its name: nothing in the caller's working directory is deleted"
+assert_eq "precious" "$(cat "$home/runs/victim/wt/f" 2>/dev/null)" "... nor a young run folder whose name is the second line of an old one's"
+assert_eq "no no no" "$([ -e "$home/scratch/kit-build-git.aaaaaa" ] && echo yes || echo no) $([ -e "$home/head-bBbB12" ] && echo yes || echo no) $([ -e "$home/settle-ab_12cde" ] && echo yes || echo no)" "stale folders with exactly the kit's names are swept"
+left=$(cd "$home" && find scratch . -mindepth 1 -maxdepth 1 \( -name 'kit-build-git.*' -o -name 'head-*' -o -name 'settle-*' \) -print0 | tr -dc '\0' | wc -c | tr -d ' ')
+assert_eq "8" "$left" "every other name is left alone: a newline in it, too short, too long, a space, other letters"
+[ -d "$home/runs/old-run${nl}victim/wt" ] && pass || fail "an old run folder whose name is not one the kit makes is not cleaned"
 
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

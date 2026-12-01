@@ -36,7 +36,7 @@ set -u
 
 BIN_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 if [ "${1:-}" = --hooks ]; then
-  exec python3 "$BIN_DIR/../lib/selftest_hooks.py"
+  exec python3 -B "$BIN_DIR/../lib/selftest_hooks.py"
 fi
 . "$BIN_DIR/kit-common"
 kit_require_supported

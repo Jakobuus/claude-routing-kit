@@ -1,0 +1,93 @@
+#!/bin/bash
+# kit-settle RECORD COPY REPO BASE
+# kit-settle --check RECORD COPY REPO BASE
+# kit-settle --quarantined [DIR...]
+# kit-settle --recover [DIR...]
+#
+# Settle one build copy: prove that its work is saved in the run's patch, then delete that very copy.
+# The one operation that deletes a copy an agent worked in; the end of a run (run_cleanup_checked in
+# lib/export.sh) and kit-tidy both use it. It decides no policy: it answers one question about one copy
+# and acts on the answer. All of it is lib/settle.py, which says how each step is made safe.
+#
+#   RECORD   the run folder that holds build.patch (what the patch cannot hold is saved into it, below)
+#   COPY     the workspace, wherever it is: RECORD/wt, or $KIT_HOME/retained/<name>
+#   REPO     the source repo, and
+#   BASE     the commit the copy was made from, as the caller knows them from a place an agent could not write
+#
+# It prints one line and exits with the matching status, never anything else:
+#   deleted            0   the work is in RECORD/build.patch, what the patch cannot hold is saved, the copy is gone
+#   unsaved: <why>    10   the work is not shown to be saved; the copy is back where it was, untouched
+#   busy: <why>       11   a process has its working folder or an open file in the copy, or something in
+#                          it changed while it was being checked; the copy is where it was
+#   error: <why>       4   a step could not be done; the copy is back where it was, or <why> names the
+#                          folder in quarantine that holds it, or what is left of it
+# (2, with a usage line on stderr, only for a call that is not one of the forms above.)
+#
+# What counts as saved. The result of a build is its working tree, as a patch: staging the copy again must
+# give RECORD/build.patch byte for byte. What a patch cannot hold is saved into the record before the copy
+# goes, all of it or the copy stays:
+#   - leftover files (what git ignores: a log, say; folders named like installed dependencies or caches
+#     apart, those are made again by the next install), up to 100 MB for one copy, in a folder of this
+#     copy's own: RECORD/leftovers for the first copy of a run, RECORD/leftovers-2 for the next, and so
+#     on, each with its listing beside it (leftovers.txt, leftovers-2.txt). One copy's save never replaces
+#     another's. A file that does not fit, has several hard links, is a pipe or cannot be read: unsaved.
+#   - commits the agent made in the copy's own .git, on the branch it worked on (and anything else a ref
+#     there holds): a git bundle beside the folder, RECORD/leftovers-commits.bundle, checked against REPO
+#     before the copy goes. Get them back with: git fetch <bundle> 'refs/*:refs/copy/*'
+# What keeps the copy, because nothing saves it and a person should look (unsaved):
+#   - a stash, or a commit that only another branch, a tag or another ref reaches;
+#   - content that was staged and is neither in HEAD nor in the working tree any more;
+#   - a submodule entry that differs from BASE; a worktree outside the copy that lives on its .git;
+#   - a folder in the copy that is on another file system (a mount point);
+#   - a .git that cannot be read whole: it is no plain folder any more, holds a pipe or a device, or does
+#     not answer a question within two minutes (its config can make git wait on a file for ever).
+# What is NOT kept and NOT saved, on purpose: a commit that only a reflog or ORIG_HEAD still knows (one
+# that was amended or reset away). The agent gave that history up.
+#
+#   --check        the same proof and nothing else: nothing is moved, saved or deleted, no process is
+#                  looked for. Prints saved (0), unsaved: <why> (10) or error: <why> (4).
+#   --quarantined  list what a settle that was killed left in quarantine (a folder .settling next to where
+#                  the copy was), one line each, tab separated: STATE PATH WAS RECORD SINCE WHY. STATE is
+#                    settling  a settle is at work on it
+#                    stranded  taken aside, whole, not put back (its old name is taken, or nobody tried yet)
+#                    partial   deleting it was cut short: what is left may not be a whole copy. Nothing
+#                              puts it back or deletes the rest by itself; look at it, then delete it by
+#                              hand, or (a kept copy) with kit-retained prune --older-than DAYS
+#                    unknown   no usable record of what it is: it needs a look
+#                  Reads only. Without DIR: the kit's retained folder and every run folder.
+#   --recover      first put back every stranded copy whose old name is free (never onto anything that is
+#                  there), then list what is left, in the same form. It deletes nothing: a copy that was
+#                  proven and not yet deleted goes back whole and is proven again by the next settle.
+#   Both exit 0, or 4 when a place could not be read.
+#
+# settle touches COPY, its place in RECORD (leftovers*, see above) and the .settling folder next to COPY,
+# and nothing else: a retained copy's .why note is its caller's to remove after `deleted`.
+set -uo pipefail
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+. "$BIN_DIR/kit-common"
+
+usage() {
+  echo "usage: kit-settle [--check] RECORD COPY REPO BASE | kit-settle --quarantined [DIR...] | kit-settle --recover [DIR...]" >&2
+  echo "Commits the agent amended or reset away, known only to a reflog or ORIG_HEAD, are neither kept nor saved." >&2
+  exit 2
+}
+
+mode=settle
+case "${1:-}" in
+  --check) mode=check; shift ;;
+  --quarantined) mode=quarantined; shift ;;
+  --recover) mode=recover; shift ;;
+  -*) usage ;;
+esac
+case "$mode" in
+  settle|check) [ $# -eq 4 ] || usage ;;
+esac
+if [ -z "${KIT_PYTHON3_BIN:-}" ]; then
+  # One of the promised answers even here: nothing was touched.
+  case "$mode" in settle|check) echo "error: python3 is not available, so the copy was not looked at" ;; esac
+  exit 4
+fi
+# -B: no bytecode is written beside the kit's files, not even by a listing that only reads. -I: nothing from
+# the current folder or the environment is loaded.
+ROUTING_KIT_HOME="$KIT_HOME" exec "$KIT_PYTHON3_BIN" -I -B "$BIN_DIR/../lib/settle.py" "$mode" "$KIT_HOME" "$@"

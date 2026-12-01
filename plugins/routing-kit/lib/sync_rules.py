@@ -137,7 +137,7 @@ def main():
             t = Path(td) / 'table'
             t.write_bytes(table)
             source = read(private) or b''
-            rendered = {a: subprocess.check_output([sys.executable, str(root / 'lib/render_rules.py'), '--agent', a, '--kit-rules', str(root / 'rules/RULES.md'), '--private-rules', '-', '--table', str(t), '--profile', str(home / 'profile.json'), '--role', 'lead'], input=source) for a in targets}
+            rendered = {a: subprocess.check_output([sys.executable, '-B', str(root / 'lib/render_rules.py'), '--agent', a, '--kit-rules', str(root / 'rules/RULES.md'), '--private-rules', '-', '--table', str(t), '--profile', str(home / 'profile.json'), '--role', 'lead'], input=source) for a in targets}
         for agent, p in targets.items():
             old = read(p)
             a, b, c = split(old)

@@ -48,8 +48,13 @@ A one-off question or lookup needs no build script: `codex exec -m MODEL "..." <
    findings yourself; rerun the checks.
 5. Commit.
 
-A build copy that could not be cleaned up safely is kept: `kit-retained list`,
-`kit-retained prune --older-than DAYS`.
+The build's copy is deleted when the run ends and its work is proven to be in the patch; files it left
+that the patch cannot hold are in `<run dir>/leftovers*` (its own commits: `leftovers-commits.bundle`). A new folder named `node_modules`, `.venv`,
+`.cache` or the like never reaches the patch. `kit-retained list --needs-look` shows copies kept because
+their work could not be proven saved.
+
+For a throwaway clone use `kit-scratch new NAME` (prints a folder) instead of /tmp; delete it when
+done with `kit-scratch clean --item DIR --apply`.
 
 ## Second opinion
 

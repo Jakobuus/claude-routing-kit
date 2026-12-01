@@ -20,7 +20,7 @@ if [ -z "$PY3" ]; then
   exit 1
 fi
 
-"$PY3" - "$target" "${ROUTING_KIT_PRIVATE_LIST:-$HOME/.config/routing-kit-dev/banned.txt}" "$PATTERNS_DIR" <<'PYEOF'
+"$PY3" -B - "$target" "${ROUTING_KIT_PRIVATE_LIST:-$HOME/.config/routing-kit-dev/banned.txt}" "$PATTERNS_DIR" <<'PYEOF'
 import io
 import os
 import sys

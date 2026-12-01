@@ -184,5 +184,49 @@ assert_contains "$out" "run kit-sync hooks" "stale hook timeout has fix"
 assert_eq 3 "$(printf '%s\n' "$out" | /usr/bin/grep -c 'hook timeout too low')" "all three homes checked"
 out=$(run --fast)
 assert_eq "" "$out" "fast skips timeout checks"
+# 9: kept build copies that need a look (work that could not be saved as a patch): the same data as
+# kit-retained list and the status file; over 10 GB it is flagged as a problem.
+clean
+out=$(run)
+assert_eq "" "$(printf '%s\n' "$out" | /usr/bin/grep 'build copies')" "no kept copies: no finding"
+kept="$ROUTING_KIT_HOME/retained"
+# waiting NAME: a note for a copy the tidy handles by itself (an agent may be in it; record, repo and base known)
+waiting() {
+  mkdir -p "$ROUTING_KIT_HOME/runs/$1"
+  printf 'retained_at=%s\nfrom=%s\nkeep=agent-open\nrepo=%s\nbase=0123456789abcdef0123456789abcdef01234567\nchecked_at=%s\nwhy=x\n' \
+    "$(( $(date +%s) - 60 ))" "$ROUTING_KIT_HOME/runs/$1/wt" "$repos" "$(( $(date +%s) - 60 ))" > "$kept/$1.why"
+}
+mkdir -p "$kept/one" "$kept/two"; echo a > "$kept/one/f"; echo b > "$kept/two/f"
+waiting one
+out=$(run)
+assert_contains "$out" "kept build copies need a look: 1 (0.0 GB of work that could not be saved as a patch); kit-retained list --needs-look" "the copy without a note needs a look; the one that waits for an agent is the tidy's business"
+waiting two
+out=$(run)
+assert_eq "" "$(printf '%s\n' "$out" | /usr/bin/grep 'build copies')" "nothing needs a look: no finding"
+# a copy a run kept in its own run folder (kit-gemini-build, when staging is refused) is counted too
+mkdir -p "$ROUTING_KIT_HOME/runs/gem/wt"; printf '{"cleanup":"kept"}\n' > "$ROUTING_KIT_HOME/runs/gem/manifest.json"
+out=$(run)
+assert_contains "$out" "kept build copies need a look: 1 (" "a copy kept in its run folder is counted (review 2, finding 13)"
+rm -r "$ROUTING_KIT_HOME/runs/gem"
+# size is the disk in use: a file 11 GB long that holds nothing is not 11 GB of work
+printf 'retained_at=%s\nkeep=unsaved\nwhy=x\n' "$(( $(date +%s) - 60 ))" > "$kept/two.why"
+/usr/bin/python3 -c "f = open('$kept/two/big', 'wb'); f.truncate(11 * 10**9)"
+out=$(run)
+assert_contains "$out" "kept build copies need a look: 1 (0.0 GB of work" "an empty sparse file counts as the disk it takes"
+# over the mark (lowered here to 1 KB: nobody writes 10 GB in a test)
+low_mark() {
+  kit_python3 - "$PWD/plugins/routing-kit/lib" "${args[@]}" "$@" <<'PY'
+import runpy, sys
+sys.path.insert(0, sys.argv[1])
+import tidy_policy
+tidy_policy.WARN_BYTES = 1024
+sys.argv = [sys.argv[1] + '/doctor.py'] + sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+PY
+}
+out=$(low_mark)
+assert_contains "$out" "kept build copies need a look: 1, 0.0 GB, over the 10 GB mark; tell the owner now; kit-retained list --needs-look" "over the mark: the urgent wording"
+assert_eq "true" "$(low_mark --json | /usr/bin/jq -r '[.[] | select(.check == "retained")][0].problem')" "over the mark: flagged as a problem"
+assert_eq "" "$(run --fast | /usr/bin/grep 'build copies')" "the fast run leaves kept copies out"
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

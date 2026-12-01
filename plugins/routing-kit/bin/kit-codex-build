@@ -7,9 +7,11 @@
 #
 # The repo copy leaves the run dir when the run ends, on every exit path. It is DELETED when its work
 # is saved: build.patch is saved and applies to the base commit (or the run is a checked "no
-# changes"), nothing in the copy is outside the patch (an ignored file, a file written after the
-# patch), and no agent is still open in it. Otherwise it is moved whole to
-# $KIT_HOME/retained/<run dir name> with the reason (list and delete those with kit-retained).
+# changes"), nothing was written after the patch, and no agent is still open in it. Files the patch
+# cannot hold (a log the agent wrote) are first saved in <run dir>/leftovers (at most 100 MB); the
+# result line then says how many. Otherwise the copy is moved whole to
+# $KIT_HOME/retained/<run dir name> with the reason (kit-retained lists those; kit-tidy deletes them
+# once their work is saved, and only asks a person about the ones whose work is not).
 # The result is <run dir>/build.patch (apply it with `git apply`);
 # ROUTING_KIT_KEEP_RUNS=1 keeps the copy in place for debugging.
 # A copy holding a nested git repo, a FIFO or a hard-linked file is refused (exit 4).
@@ -19,6 +21,13 @@
 # and does not change builds.
 # Usage also accepts [--paseo|--no-paseo] [--timeout SECS >= 1 (Paseo only)].
 # Pending Paseo runs keep their copy until cleanup can safely finish.
+# A pending run that cannot make a patch (staging refused the copy) is not pending for ever: the first
+# later build after it ended more than 24 hours ago moves its copy to retained with the reason
+# ("kept: no build.patch saved (...)"), archives its agent, and marks it done ("kept_why" in the
+# manifest). Why staging failed is in <run dir>/staging.stderr and, as its first line, in result.md.
+# Only one build at a time sweeps the earlier runs (a lock the kernel holds on
+# $KIT_HOME/cache/paseo-sweep.lock, lib/with_lock.py; it goes when the sweep ends, however it ends);
+# the others skip it.
 # A finished Paseo run has its copy deleted (or moved to retained, as above) and its workspace and
 # agent archived, but only after build.patch is saved and checked against the base commit; otherwise
 # the copy stays ("pending").
@@ -104,9 +113,9 @@ case "$KIT_CODEX_CONTINUES_N" in ""|*[!0-9]*) kit_die 2 "KIT_CODEX_CONTINUES mus
 # codex_continue_check BRIEF FINAL_MESSAGE: 0 (reason on stdout) when the work is clearly not finished.
 codex_continue_check() {
   [ "$KIT_CODEX_CONTINUES_N" -gt 0 ] || return 1
-  python3 "$BIN_DIR/../lib/codex_continue.py" check "$1" "$2"
+  python3 -B "$BIN_DIR/../lib/codex_continue.py" check "$1" "$2"
 }
-codex_continue_message() { python3 "$BIN_DIR/../lib/codex_continue.py" message; }
+codex_continue_message() { python3 -B "$BIN_DIR/../lib/codex_continue.py" message; }
 
 [ -n "$REPO" ] && [ -n "$NAME" ] && [ -n "$BRIEF" ] || usage
 
@@ -130,8 +139,8 @@ esac
 # kit_die (i.e. exit) if it can't create $KIT_HOME, and without the
 # subshell that exit would overwrite the status this trap is supposed to
 # be preserving. A warning goes to stderr instead; the original exit code
-# always wins. The repo copy is cleared here too: deleted when its work is saved, moved to
-# $KIT_HOME/retained otherwise (run_cleanup_own never fails and
+# always wins. The repo copy is cleared here too: deleted when its work is saved (its leftover files
+# first saved in the run folder), moved to $KIT_HOME/retained otherwise (run_cleanup_own never fails and
 # only touches the run dir's wt/home/cfg/tmp); run_dir is still empty on
 # exits before run_export, and it does nothing for an empty path.
 codex_pid=""
@@ -173,6 +182,9 @@ on_exit() {
     # (c) for a direct run: no process may still be in the copy (a child that left Codex's group).
     if [ -d "$run_dir/wt" ] && open_why=$(run_copy_busy "$run_dir"); then :; else open_why=""; fi
     run_cleanup_own "$run_dir" "kit-codex-build ended (exit $code)" "$REPO" "$BASE" "$open_why" || true
+    if [ "${RUN_CLEANUP_RESULT:-}" = deleted ] && saved_note="$(run_leftovers_note "$run_dir")" && [ -n "$saved_note" ]; then
+      echo "kit-codex-build: $saved_note" >&2
+    fi
     if [ "$code" -ne 0 ] && [ -s "$run_dir/retained-at" ]; then
       echo "kit-codex-build: repo copy retained: $(cat "$run_dir/retained-at")" >&2
     fi

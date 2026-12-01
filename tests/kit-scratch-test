@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Test-only entry point for kit-scratch. It switches on the module's test mode (KIT_SCRATCH_TEST_ROOT and
+the other KIT_SCRATCH_* test hooks), which the installed command can never do. Not installed, not on PATH."""
+import os
+import sys
+
+lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'plugins', 'routing-kit', 'lib')
+sys.path.insert(0, os.path.realpath(lib))
+import scratch  # noqa: E402
+
+scratch.TEST_MODE = True
+sys.exit(scratch.main(['kit-scratch', ''] + sys.argv[1:]))

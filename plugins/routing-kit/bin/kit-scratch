@@ -1,0 +1,115 @@
+#!/bin/bash
+# kit-scratch register --root DIR --owner NAME [--in-use-cmd CMD] [--min-age MIN]
+#                      [--nested-git protect|discard]
+# kit-scratch unregister --root DIR
+# kit-scratch roots
+# kit-scratch scan [--root DIR] [--json]
+# kit-scratch clean [--root DIR] --apply
+# kit-scratch clean --item PATH [--apply]
+# kit-scratch dir
+# kit-scratch new NAME
+# kit-scratch report
+# kit-scratch free-check --min-gb N
+#
+# Unattended runs leave scratch behind (replay copies, build copies, finished worktrees, temp
+# folders). This is the one narrow tool that may delete it. It works only inside scratch roots
+# registered in ~/.config/routing-kit/scratch-roots.json (the account's home, never $HOME), and only removes
+# what is provably unneeded:
+#
+#   candidates   the direct children of a root, plus empty folders anywhere below it.
+#   kept if      the root's in_use_cmd lists it (the exact path, or a parent or child of it); anything
+#                inside it changed less than min_age minutes ago (default 30); a process has it open
+#                or has its working folder in it, or has any file open anywhere below it (every deleting
+#                command asks lsof +D just before it takes the item out, 20 seconds per item in a sweep);
+#                or any of that cannot be told in time (lsof missing or slow, in_use_cmd failing):
+#                unknown means keep.
+#   safety       a path is resolved first and must sit strictly inside a registered root; links are
+#                never followed (a link is removed, never its target). Deleting works through an open
+#                descriptor of the root (opened without following any link, checked to be the registered
+#                folder): the checked item is moved into a first holding folder inside the root
+#                (.kit-scratch-trash, never a candidate, locked while a clean works in it), looked at
+#                again, and only if it is still the item that was checked moved on to a second one
+#                (.kit-scratch-verified), with a small record of its identity written next to it; only then
+#                is it deleted, by descriptor. The next clean that deletes in that root deletes what an
+#                interrupted run left in the second folder, but only an entry whose record matches it:
+#                anything else in that folder (put there by hand, left by an older version, replaced
+#                since) is kept and named by scan and report. What an interrupted run left in the first
+#                folder was never shown to be the checked item: it is never deleted automatically; scan
+#                and report say "left unverified by an interrupted clean: <path>" and a person looks.
+#                A git worktree in a candidate is taken out the same way, on its own (still the folder the
+#                scan saw, or the candidate is kept), and then `git worktree prune` makes its repository
+#                forget it; git is never asked to remove a folder by path. A locked worktree is kept.
+#                Every folder whose mode must change so it can be emptied is changed through an open
+#                descriptor of that folder, never by path (one that cannot be opened is kept, with the
+#                reason). Deleting never enters another filesystem: a folder on a different device than the
+#                item's top folder (a mount point) is not entered, the item is kept, and what was already
+#                removed stays removed (the log line says so).
+#                Every change of the registry is one step under a lock (scratch-roots.json.lock), so writers
+#                never undo each other.
+#   refused      as a root: /, $HOME or a parent of it, system folders, a git checkout or worktree,
+#                a protected folder or a parent of one (Vault, Developer, Developer/Projects, Desktop,
+#                Documents, Downloads, .claude, .codex, .config, .ssh under $HOME, plus
+#                KIT_SCRATCH_PROTECTED, colon-separated), and roots inside or around another root. A
+#                symlinked root is registered by what it points at. Clones inside a candidate are fine
+#                (it goes whole), but a candidate that is itself a git checkout with commits on no remote
+#                or uncommitted changes is kept as "unpushed git work".
+#
+#   scan          dry run: every candidate with size and why it is deletable or kept (--json too). A dry
+#                 run (scan, report, clean without --apply, roots, dir) writes no file at all.
+#   clean         the same list; deletes the deletable ones only with --apply, and logs one line each
+#                 (time, owner, path, bytes, reason) to ~/.local/state/kit-scratch/log.
+#   report        per root: deletable and kept size, the exact clean command, and leftovers the tool
+#                 noticed but did not remove (for prep-for-exit).
+#   free-check    exit 0 if the home volume has at least N GB free; else clean everything, re-check,
+#                 and exit 3 with "disk low: ..." if still short. Call it before heavy work.
+#
+#   dir           prints the kit's own folder for throwaway clones, <account home>/.cache/routing-kit/scratch.
+#                 Creates and registers nothing.
+#   new NAME      makes sure that folder exists (mode 700) and is registered (owner kit-disposable, min
+#                 age 1440, nested git discard, no in-use command, "kit": true), then makes and prints
+#                 <folder>/<YYYY-MM-DD>-<slug of NAME>-<6 random characters>. Agents put throwaway clones
+#                 there instead of /tmp. It is an ordinary root: what sat idle for a day goes at the next
+#                 clean. A new entry is written when the folder was removed and made again. No link is
+#                 followed in the folder's path (a link anywhere is refused, nothing changed), and an
+#                 entry for that folder that the owner made (not "kit": true), under any spelling of its
+#                 path, is never replaced: exit 2, unregister it first to let the kit manage it.
+#   clean --item PATH [--apply]
+#                 deletes one direct child of that folder now, without waiting for its min age (never an
+#                 item of another root: their owners chose their own ages). All other checks stay: open
+#                 by a process (here also any file open anywhere below the item, lsof +D, with a longer
+#                 time limit; a listing that timed out, failed, printed anything on stderr or gave no clear
+#                 answer keeps the item: lsof exits 1 both for "nothing open" and for a usage error, so only
+#                 exit 1 with no output at all counts as nothing open), working folder of a process,
+#                 open-check unknown, in-use command, links never followed, the path strictly inside
+#                 the root, the HOME check. Without --apply
+#                 it says what it would do. --item with --root is a usage error. Exit 2 when PATH is
+#                 not a direct child of the folder, 4 when it was kept or could not be deleted.
+#
+# Roots are re-checked at every use: the stored folder must still be the same one (not replaced, not a
+# symlink; compared by inode and creation time, where the platform has one, because the device number
+# of a disk changes after a restart; an old entry with only device and inode that still matches gets its
+# creation time written at the next command that changes things (clean --apply, clean --item --apply),
+# never by a preview; one that no longer matches must be registered again), still pass the refuse rules, and lie strictly inside an allowed base: ~/.local/state, ~/.cache,
+# ~/.config/routing-kit/runs, ~/Vault-wt, ~/Developer/worktrees, ~/.paseo/worktrees,
+# ~/Developer/Projects/routing-kit-wt, the system temp area, or a folder the owner lists in
+# ~/.config/routing-kit/scratch-bases (one absolute path per line).
+# Git inside scratch: every nested checkout or worktree is checked (safe git settings, no hooks or
+# fsmonitor, never the network); one with uncommitted changes, stashes or commits on no remote keeps its
+# whole candidate ("unpushed git work in <path>"). register --nested-git discard turns that off for a
+# root that holds only disposable copies.
+# There are no test switches here: every KIT_SCRATCH_* variable is removed below. Tests use
+# tests/kit-scratch-test, which is not installed.
+# Exit: 0 done, 2 bad usage or refused root, 3 disk low (free-check), 4 something could not be deleted.
+# Permissions: agents should be allowed only scan, clean, report, free-check, roots, dir and new. register and
+# unregister are for the owner: a root's in_use_cmd is a shell command that scan and clean run.
+set -uo pipefail
+
+for v in $(compgen -e | grep '^KIT_SCRATCH_'); do unset "$v"; done
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+. "$BIN_DIR/kit-common"
+kit_require_supported
+kit_require_python3
+
+[ $# -ge 1 ] || kit_die 2 "usage: kit-scratch register|unregister|roots|scan|clean|report|free-check|dir|new (see the top of this file)"
+exec "$KIT_PYTHON3_BIN" -B -I "$BIN_DIR/../lib/scratch.py" "$KIT_HOME" "$@"

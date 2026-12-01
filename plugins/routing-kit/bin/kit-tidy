@@ -1,0 +1,166 @@
+#!/bin/bash
+# kit-tidy [--force] [--background]
+# kit-tidy --dry-run [--force]
+#
+# Housekeeping that is safe to run at any time and any number of times. Every build starts it
+# (run_sweep_stale in lib/export.sh calls kit-tidy --background), and so does every session start. It
+# looks at every kept build copy and every run record, asks lib/tidy_policy.py what should happen to
+# each, and does it (lib/tidy.py).
+#
+# The rule: a copy whose work is not provably in a checked patch is never deleted automatically, at any
+# age. kit-tidy itself deletes no copy at all. For a kept copy whose note says its work was saved (and,
+# when an agent may have been in it, 24 hours after that) it runs kit-settle, the one operation that proves
+# a copy's work is in the run's patch and deletes that very copy on the proof:
+#   - deleted: the copy is gone, its leftover files (leftovers*/) and its own commits
+#     (leftovers*-commits.bundle) are in the run's record, its note is removed;
+#   - unsaved: the copy stays, its note now says so and why, and it is not tried again by itself;
+#   - busy (a process is in it): tried again at the next tidy;
+#   - error: left as it is, counted as needing a look in that run, and kit-tidy exits 4.
+# Everything else is "needs a look" and is counted for the warning (below): a copy whose note says unsaved
+# or cannot be read, one whose run record, repo, base commit or age is not known, a copy a run left in
+# its run folder on purpose or could not finish, and what a settle that was killed left in quarantine and
+# kit-settle --recover (run first) could not put back: a copy whose deletion was cut short (listed as
+# partial: what is left may not be a whole copy; nothing puts it back or finishes it, a person does, or
+# kit-retained prune --older-than DAYS for a kept copy), one whose old name is taken, one with no usable
+# record; and a copy a run left in its run folder whose manifest cannot be read, with no live owner, once
+# its files are over 24 hours old.
+# What kit-settle --recover does first is only put whole copies back; it deletes nothing.
+#   - A kept copy's .why note whose folder is gone is removed (a person settled the copy by hand), when
+#     nothing in quarantine is listed for that name and the note is more than 24 hours old; it would
+#     otherwise keep the run's record from ever expiring.
+#   - A run record that ended more than 30 days ago (and none of its files is newer than that) is deleted,
+#     unless it still has a copy (in it, in quarantine or kept), a live owner, a manifest that says
+#     pending or kept, or a manifest that cannot be read or whose cleanup is not a value the builders
+#     write (done, gone, pending, kept). A run with no manifest at all (a direct build) is aged by its
+#     files. It is taken out of runs first
+#     ($KIT_HOME/cache/tidy-records), looked at again there, then deleted; a tidy that dies in between
+#     leaves it there with a note, and the next one puts it back.
+#   - The branch the kit created for a run goes only after its record is gone, and only when the run's
+#     manifest names the branch and the commit the kit created (branch, branch_commit), the branch is
+#     this run's own (exactly kit-codex/<run folder> or kit-gemini/<run folder>, then at most - and
+#     digits), and it is still exactly that commit, not checked out anywhere, and not a symbolic ref
+#     (one is left and named in the log; the delete never follows a ref). Runs from before the commit
+#     was recorded keep their branch.
+#   - A record whose patch is in its repo (the whole patch applies in reverse to HEAD) loses its saved
+#     leftover files and their listings (leftovers*, every place) and that branch without waiting 30
+#     days. Not a commits bundle (leftovers*-commits.bundle): it is the only copy of commits the patch
+#     lacks, and goes with the record at 30 days. Nothing else follows from "merged".
+#   - The kit's throwaway-clone folder is cleaned, when `kit-scratch dir` prints it and it exists
+#     (kit-scratch clean --root <folder> --apply; any failure of `kit-scratch dir` skips this, quietly).
+# After a real run it writes $KIT_HOME/cache/kept-copies.status, one line: <workspaces that need a look>
+# <the KB of disk they hold> <epoch>. The session-start hook reads that file to tell the owner.
+#
+# One line per action, then a summary line, on the terminal and appended (with the time) to
+# $KIT_HOME/tidy.log, which keeps its last 500 lines.
+#
+# At most one run at a time: a lock the kernel holds (lib/with_lock.py on $KIT_HOME/cache/tidy.lock; it
+# goes when the run ends, however it ends, so there is no age rule). A second run exits quietly. At most
+# one run an hour ($KIT_HOME/cache/tidy.stamp).
+#
+#   --dry-run      print what a run would try ("would settle NAME, X MB (deleted only if its work proves
+#                  to be in the patch)", "would delete record ...", "would drop branch ..."), what needs
+#                  a look, and the summary. It writes nothing anywhere: no file, no log, no status, no
+#                  lock, no stamp (the hourly limit is ignored), and it runs nothing that writes: not
+#                  kit-settle (only kit-settle --quarantined, which reads), not a merged check that needs
+#                  an index of its own, only kit-scratch scan. Together with --background it is a usage
+#                  error (a preview that cleaned for real in the background is not a preview).
+#   --force        skip the hourly limit, not the lock.
+#   --background   start the work detached (no terminal; input, output and errors closed) and return
+#                  at once with exit 0. It never delays or fails its caller. ROUTING_KIT_TIDY=off in the
+#                  environment makes it do nothing (it can only switch tidying off).
+#
+# Exit: 0 done (or another run has the lock), 2 bad usage, 4 something that should have been deleted
+# could not be, or kit-settle reported an error.
+set -uo pipefail
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+
+usage() { echo "usage: kit-tidy [--force] [--background] | kit-tidy --dry-run [--force]" >&2; exit 2; }
+
+background=0
+force=0
+dry=0
+for arg in "$@"; do
+  case "$arg" in
+    --background) background=1 ;;
+    --force) force=1 ;;
+    --dry-run) dry=1 ;;
+    *) usage ;;
+  esac
+done
+# A preview that then cleaned for real in the background would be the opposite of what was asked.
+[ "$dry" != 1 ] || [ "$background" != 1 ] || usage
+
+if [ "$background" = 1 ]; then
+  [ "${ROUTING_KIT_TIDY:-}" != off ] || exit 0
+  if [ "$force" = 1 ]; then
+    nohup "$BIN_DIR/kit-tidy" --force </dev/null >/dev/null 2>&1 &
+  else
+    nohup "$BIN_DIR/kit-tidy" </dev/null >/dev/null 2>&1 &
+  fi
+  disown 2>/dev/null
+  exit 0
+fi
+
+. "$BIN_DIR/kit-common"
+[ -n "${KIT_PYTHON3_BIN:-}" ] || exit 0
+LIB="$BIN_DIR/../lib"
+
+# A dry run creates nothing, not even the cache folder.
+[ "$dry" = 1 ] || mkdir -p "$KIT_HOME/cache" 2>/dev/null || exit 0
+
+# A real run takes the lock by running itself again under lib/with_lock.py (75: someone else has it;
+# 73: the lock file is not usable -- both are "nothing to do now", never an error).
+if [ "$dry" != 1 ] && [ "${KIT_TIDY_LOCKED:-}" != 1 ]; then
+  KIT_TIDY_LOCKED=1 kit_python3 "$LIB/with_lock.py" "$KIT_HOME/cache/tidy.lock" -- "$BIN_DIR/kit-tidy" \
+    $([ "$force" = 1 ] && echo --force) </dev/null
+  code=$?
+  case "$code" in 75|73) exit 0 ;; *) exit "$code" ;; esac
+fi
+
+stamp="$KIT_HOME/cache/tidy.stamp"
+log="$KIT_HOME/tidy.log"
+
+if [ "$dry" != 1 ]; then
+  if [ "$force" != 1 ] && [ -f "$stamp" ] && [ -z "$(find "$stamp" -mmin +60 2>/dev/null)" ]; then
+    exit 0
+  fi
+  : > "$stamp" 2>/dev/null
+fi
+
+# last_line: the last non-empty line of its input.
+last_line() { grep -v '^[[:space:]]*$' | tail -n 1; }
+
+if [ "$dry" = 1 ]; then
+  out="$(kit_python3 "$LIB/tidy.py" run "$KIT_HOME" --dry-run 2>&1 </dev/null)"
+else
+  out="$(kit_python3 "$LIB/tidy.py" run "$KIT_HOME" 2>&1 </dev/null)"
+fi
+code=$?
+[ "$code" -eq 0 ] || [ "$code" -eq 4 ] || { out="${out:+$out
+}kit-tidy: the tidy itself failed (exit $code)"; code=4; }
+
+if [ -x "$BIN_DIR/kit-scratch" ]; then
+  dir="$("$BIN_DIR/kit-scratch" dir 2>/dev/null </dev/null | head -n 1)" || dir=""
+  # (pipefail: a failing `dir` leaves dir empty; a folder is only used when it exists)
+  if [ -n "$dir" ] && [ -d "$dir" ]; then
+    if [ "$dry" = 1 ]; then
+      cleaned="$("$BIN_DIR/kit-scratch" scan --root "$dir" 2>&1 </dev/null | last_line)"
+    else
+      cleaned="$("$BIN_DIR/kit-scratch" clean --root "$dir" --apply 2>&1 </dev/null | last_line)"
+    fi
+    out="${out:+$out
+}scratch: ${cleaned:-nothing printed}"
+  fi
+fi
+
+printf '%s\n' "$out"
+if [ "$dry" != 1 ] && [ ! -L "$log" ]; then
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s\n' "$out" | while IFS= read -r line; do printf '%s %s\n' "$now" "$line"; done >> "$log" 2>/dev/null
+  if [ "$(wc -l < "$log" 2>/dev/null | tr -d ' ')" -gt 500 ] 2>/dev/null; then
+    tail -n 500 "$log" > "$log.tmp.$$" 2>/dev/null && mv "$log.tmp.$$" "$log" 2>/dev/null
+    rm -f "$log.tmp.$$" 2>/dev/null
+  fi
+fi
+exit "$code"

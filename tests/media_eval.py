@@ -22,7 +22,8 @@ EXPLICIT = re.compile(
     r"|nginx|django|flask|rails|c#|c\+\+)\b|\.net\b"
     r"|\b(?:function|class|bug|test|api|endpoint|component)(?:es|s)?\b", re.IGNORECASE)
 
-jobs = media_jobs(Path(tempfile.mkdtemp()))
+with tempfile.TemporaryDirectory(prefix="rk-media-eval-") as scratch:   # removed when done
+    jobs = media_jobs(Path(scratch))
 rows = [line.split("\t") for line in (root / "tests/fixtures/checks/media/eval.tsv").read_text().splitlines()
         if line and not line.startswith("#")]
 media = [(prompt, job) for prompt, job in rows if job != "none"]

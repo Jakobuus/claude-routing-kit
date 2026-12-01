@@ -77,6 +77,8 @@ on_exit() {
       printf 'result=%s copy=%s cleanup=kept\n' "$run_dir/result.md" "$wt"
     elif [ -s "$run_dir/retained-at" ]; then
       printf '\nCopy retained at %s\n' "$(cat "$run_dir/retained-at")" >> "$run_dir/result.md"
+    elif [ "${RUN_CLEANUP_RESULT:-}" = deleted ] && saved_note="$(run_leftovers_note "$run_dir")" && [ -n "$saved_note" ]; then
+      printf '\n%s\n' "$saved_note" >> "$run_dir/result.md"
     fi
     [ -z "$patch" ] || printf "result=%s patch=%s kit-gemini-build: build patch: %s\n" "$run_dir/result.md" "$patch" "$patch"
   fi
@@ -134,7 +136,7 @@ effort_args=()
 agy_start=$SECONDS
 (kit_close_extra_fds; cd "$wt" && exec env -i KIT_ROLE=worker ${agy_env[@]+"${agy_env[@]}"} "$agy_path" --dangerously-skip-permissions --disable-slash-commands --model "$MODEL" ${effort_args[@]+"${effort_args[@]}"} --output-format json --print-timeout "${TIMEOUT}s" -p "$prompt" </dev/null) > "$run_dir/agy.json" 2> "$run_dir/agy.stderr" &
 agy_pid=$!
-"$KIT_PYTHON3_BIN" -I - "$DEADLINE" "$agy_pid" "$run_dir/watchdog-fired" "$IDLE" "$wt" "$run_dir/agy.json" "$run_dir/agy.stderr" >/dev/null 2>&1 <<'PYWATCH' &
+"$KIT_PYTHON3_BIN" -B -I - "$DEADLINE" "$agy_pid" "$run_dir/watchdog-fired" "$IDLE" "$wt" "$run_dir/agy.json" "$run_dir/agy.stderr" >/dev/null 2>&1 <<'PYWATCH' &
 import os, signal, sys, time
 deadline, idle = int(sys.argv[1]), int(sys.argv[4])
 pid = int(sys.argv[2])
@@ -196,7 +198,7 @@ kill -KILL -"$agy_pid" 2>/dev/null || true
 agy_pid=''
 set +m
 # Decode a JSON stream without reading model-named transcript paths.
-"$KIT_PYTHON3_BIN" -I - "$run_dir" "$agy_code" <<'PYANSWER'
+"$KIT_PYTHON3_BIN" -B -I - "$run_dir" "$agy_code" <<'PYANSWER'
 import json, pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 raw = (root / 'agy.json').read_text(errors='replace')

@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Test-only: runs kit-scratch in test mode and acts in the gaps that a second process could use. RACE names the
+gap: swap (the checked item is replaced by another folder just before it is moved), redirect (the root is
+renamed and a link to RACE_DECOY put in its place), unreg (the owner unregisters RACE_ROOT between the scan's
+read of the registry and its creation-time upgrade), crash (the process dies right after the checked item
+was moved into the holding folder), wtswap (a registered worktree inside a candidate is replaced just before git
+is asked to remove it), crashv (the process dies right after the item was moved on to the verified folder),
+nochmod (os.chmod by path is logged to RACE_LOG and, when it must not follow links, not implemented). Not installed, not on PATH."""
+import os
+import sys
+
+lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'plugins', 'routing-kit', 'lib')
+sys.path.insert(0, os.path.realpath(lib))
+import scratch  # noqa: E402
+
+scratch.TEST_MODE = True
+race = os.environ.get('RACE', '')
+
+
+def swap(path):
+    os.rename(path, path + '.aside')
+    os.mkdir(path)
+    with open(os.path.join(path, 'precious'), 'w') as f:
+        f.write('replacement\n')
+
+
+def redirect(path):
+    root = os.path.dirname(path)
+    os.rename(root, root + '.moved')
+    os.symlink(os.environ['RACE_DECOY'], root)
+
+
+def wtswap(path):
+    swap(path)
+
+
+if race == 'swap':
+    scratch.before_move = swap
+elif race == 'crash':
+    scratch.after_move = lambda path: os._exit(9)
+elif race == 'crashv':
+    scratch.after_verified = lambda path: os._exit(9)
+elif race == 'nochmod':
+    real_chmod = os.chmod
+
+    def chmod_spy(path, mode, *a, **k):
+        with open(os.environ['RACE_LOG'], 'a') as f:
+            f.write('chmod %s\n' % (path,))
+        if k.get('follow_symlinks') is False:
+            raise NotImplementedError('chmod with follow_symlinks=False')
+        return real_chmod(path, mode, *a, **k)
+    os.chmod = chmod_spy
+elif race == 'wtswap':
+    scratch.before_git = wtswap
+elif race == 'redirect':
+    scratch.before_move = redirect
+elif race == 'unreg':
+    real = scratch.record_birth
+
+    def late(kit_home, upgrades):
+        scratch.cmd_unregister(kit_home, ['--root', os.environ['RACE_ROOT']])
+        real(kit_home, upgrades)
+    scratch.record_birth = late
+sys.exit(scratch.main(['kit-scratch', ''] + sys.argv[1:]))

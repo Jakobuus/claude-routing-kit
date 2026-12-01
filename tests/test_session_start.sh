@@ -8,6 +8,12 @@ cd "$REPO_ROOT"
 assert_eq "$(/usr/bin/jq -r .codex.strong "$PLUGIN_ROOT/rules/models.json")" "$(routed_model codex strong)" "model expectations survive a working-directory change"
 export HOME=$(mktmp)
 export CODEX_HOME="$HOME/.codex"
+# A Claude session gets the "Kit commands live in" line only when the kit's commands are not on PATH.
+# Whatever this machine has, start from "they are": a stub kit-retained on PATH. The bin-line tests
+# below take it off again.
+STUB_COMMANDS=$(mktmp); printf '#!/bin/sh\nexit 0\n' > "$STUB_COMMANDS/kit-retained"; chmod +x "$STUB_COMMANDS/kit-retained"
+PATH="$STUB_COMMANDS:$PATH"; export PATH
+ROUTING_KIT_TIDY=off; export ROUTING_KIT_TIDY
 
 # A hand-run hook must exit while its terminal input remains open.
 if python3 - "$HOOK" <<'PYTTY'
@@ -381,6 +387,38 @@ for m in claude codex gemini; do
   assert_contains "$out" "delegating" "$m main, worst case: the other rules kept"
 done
 
+# --- the kept-copies warning: one line from the status file kit-tidy writes ------------------------------------------
+kept_home() { # DIR CONTENT -- a kit home with a status file holding CONTENT (none when CONTENT is "-")
+  d=$1; all_profile "$d/profile.json" claude; mkdir -p "$d/cache"; : > "$d/cache/agy-refresh.stamp"
+  [ "$2" = - ] || printf '%s\n' "$2" > "$d/cache/kept-copies.status"
+}
+kept_out() { env KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$1" CODEX_HOME="$1/no-codex" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK"; }
+d=$(mktmp); kept_home "$d" -
+assert_absent "$(kept_out "$d")" "Kept build copies" "no status file: no warning"
+d=$(mktmp); kept_home "$d" "0 0 1700000000"
+assert_absent "$(kept_out "$d")" "Kept build copies" "count 0: no warning"
+d=$(mktmp); kept_home "$d" "2 3000000 1700000000"
+out=$(kept_out "$d")
+assert_contains "$out" "Kept build copies need a look: 2 (3.1 GB of work that could not be saved as a patch). Tell the owner; kit-retained list --needs-look." "count 2: the line, with the size in GB"
+assert_absent "$out" "over the 10 GB mark" "under 10 GB: not the urgent wording"
+d=$(mktmp); kept_home "$d" "3 12000000 1700000000"
+out=$(kept_out "$d")
+assert_contains "$out" "Kept build copies need a look: 3, 12.3 GB, over the 10 GB mark. Tell the owner now; kit-retained list --needs-look." "over 10 GB: the urgent wording"
+d=$(mktmp); kept_home "$d" "garbage here"; assert_absent "$(kept_out "$d")" "Kept build copies" "an unreadable status file: no warning"
+d=$(mktmp); kept_home "$d" "-5 100 1"; assert_absent "$(kept_out "$d")" "Kept build copies" "a negative count: no warning"
+d=$(mktmp); kept_home "$d" -; printf '5 100 1\n' > "$d/elsewhere"; ln -s "$d/elsewhere" "$d/cache/kept-copies.status"
+assert_absent "$(kept_out "$d")" "Kept build copies" "a status file that is a link is not read"
+# within the size budget with the warning in, in the worst case of the other optional lines
+for m in claude codex gemini; do
+  d=$(mktmp); all_profile "$d/profile.json" $m; mk_notes_home "$d"; printf '4 12000000 1\n' > "$d/cache/kept-copies.status"
+  out=$(env KIT_GUIDE_TODAY=2099-01-01 ROUTING_KIT_HOME="$d" CODEX_HOME="$d/codex" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK")
+  len=$(printf '%s' "$out" | wc -c | tr -d ' ')
+  if [ "$len" -le "$BUDGET" ]; then pass; else fail "$m main, worst case plus the kept-copies line: $len chars, over $BUDGET"; fi
+  assert_contains "$out" "Kept build copies need a look: 4" "$m main, worst case: the warning is kept"
+done
+# nothing in the hook walks folders: it runs fine when retained and runs are huge or missing (it only reads the one file)
+d=$(mktmp); kept_home "$d" "1 5 1"; mkdir -p "$d/retained"; assert_contains "$(kept_out "$d")" "Kept build copies need a look: 1" "the warning does not need the retained folder"
+
 # Drop order with artificially long rules: Costly tools first, then Long jobs,
 # then (only then) the size check as a last resort.
 d=$(mktmp); all_profile "$d/profile.json" claude; mkdir -p "$d/cache"; : > "$d/cache/agy-refresh.stamp"
@@ -661,6 +699,73 @@ mkdir -p "$HOME/worker-private/private"
 printf 'PRIVATE WORKER TEXT' > "$HOME/worker-private/private/worker.md"
 private_out=$(KIT_ROLE=worker KIT_HOME="$HOME/worker-private" "$HOOK")
 case "$private_out" in *'PRIVATE WORKER TEXT') pass;; *) fail 'worker private text missing';; esac
+
+# --- Claude gets the bin line when the kit's commands are not reachable by name --------------
+d=$(mktmp)
+printf '{"version":1,"claude_plan":"pro","codex":"none","gemini":"none","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$d/profile.json"
+NOCMD_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+out=$(run_hook "$d" PATH="$NOCMD_PATH")
+assert_contains "$out" "Kit commands live in $PLUGIN_ROOT/bin; call them by full path if they are not on PATH." "claude, commands not on PATH: bin line printed"
+before=$(printf '%s\n' "$out" | grep -n -F -- "Kit commands live in" | cut -d: -f1)
+tbl=$(printf '%s\n' "$out" | grep -n '^| Work | Use |' | cut -d: -f1)
+head=$(printf '%s\n' "$out" | grep -n '^## Your routing table' | cut -d: -f1)
+if [ "$before" -gt "$head" ] && [ "$before" -lt "$tbl" ]; then pass; else fail "claude bin line is not between heading and table"; fi
+out=$(run_hook "$d" PATH="$STUB_COMMANDS:$NOCMD_PATH")
+case "$out" in *"Kit commands live in"*) fail "claude, commands on PATH: no bin line";; *) pass;; esac
+# A non-executable file of that name does not count as reachable.
+noexec=$(mktmp); : > "$noexec/kit-retained"
+out=$(run_hook "$d" PATH="$noexec:$NOCMD_PATH")
+assert_contains "$out" "Kit commands live in" "claude, kit-retained not executable: bin line printed"
+# Same decision when the plugin's hook passes "claude" on a Codex-led profile.
+printf '{"version":1,"claude_plan":"pro","codex":"plus","gemini":"none","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"codex"}\n' > "$d/profile.json"
+out=$(env PATH="$STUB_COMMANDS:$NOCMD_PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$d" CODEX_HOME="$d/no-codex" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" codex)
+assert_contains "$out" "Kit commands live in" "codex main: bin line printed even with the commands on PATH"
+printf '{"version":1,"claude_plan":"pro","codex":"none","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"gemini"}\n' > "$d/profile.json"
+out=$(run_hook "$d" PATH="$STUB_COMMANDS:$NOCMD_PATH")
+assert_contains "$out" "Kit commands live in" "gemini main: bin line printed even with the commands on PATH"
+
+# Mixed cases: the line follows who reads the output (the hook's argument), not the profile's main agent.
+d=$(mktmp)
+printf '{"version":1,"claude_plan":"pro","codex":"plus","gemini":"none","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"codex"}\n' > "$d/profile.json"
+out=$(env PATH="$STUB_COMMANDS:$NOCMD_PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$d" CODEX_HOME="$d/no-codex" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" claude)
+case "$out" in *"Kit commands live in"*) fail "claude reader on a codex-led profile, commands on PATH: no bin line";; *) pass;; esac
+out=$(env PATH="$NOCMD_PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$d" CODEX_HOME="$d/no-codex" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" claude)
+assert_contains "$out" "Kit commands live in" "claude reader on a codex-led profile, commands missing: bin line"
+printf '{"version":1,"claude_plan":"pro","codex":"plus","gemini":"none","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"claude"}\n' > "$d/profile.json"
+out=$(env PATH="$STUB_COMMANDS:$NOCMD_PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$d" CODEX_HOME="$d/no-codex" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" codex)
+assert_contains "$out" "Kit commands live in" "codex reader on a claude-led profile: bin line even with commands on PATH"
+
+# --- kit-tidy runs in the background and changes nothing the hook prints ------------------------
+d=$(mktmp)
+printf '{"version":1,"claude_plan":"pro","codex":"none","gemini":"none","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$d/profile.json"
+tp=$(mktmp); cp -R "$PLUGIN_ROOT/." "$tp/"
+tp_hook="$tp/hooks/session-start"
+tidy_run() { env -u ROUTING_KIT_TIDY KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$d" CODEX_HOME="$d/no-codex" CLAUDE_PLUGIN_ROOT="$tp" "$tp_hook"; }
+rm -f "$tp/bin/kit-tidy"
+without=$(tidy_run); wcode=$?
+logd=$(mktmp)
+cat > "$tp/bin/kit-tidy" <<TIDY
+#!/bin/bash
+printf '%s\n' "\$*" >> "$logd/args"
+echo "tidy noise on stdout"; echo "tidy noise on stderr" >&2
+echo \$\$ > "$logd/pid"
+exec sleep 30
+TIDY
+chmod +x "$tp/bin/kit-tidy"
+t0=$(date +%s)
+with=$(tidy_run); icode=$?
+t1=$(date +%s)
+assert_eq "$without" "$with" "kit-tidy present: the hook's output is byte-identical"
+assert_eq "$wcode" "$icode" "kit-tidy present: same exit code"
+[ $((t1 - t0)) -lt 10 ] && pass || fail "a kit-tidy that sleeps 30 seconds delayed the hook ($((t1 - t0)) s)"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$logd/args" ] && break; sleep 0.25; done
+assert_eq "--background" "$(cat "$logd/args" 2>/dev/null)" "kit-tidy is called with --background only"
+[ -s "$logd/pid" ] && kill "$(cat "$logd/pid")" 2>/dev/null
+# Not executable: skipped quietly.
+chmod -x "$tp/bin/kit-tidy"; rm -f "$logd/args"
+out=$(tidy_run); sleep 0.5
+assert_eq "$without" "$out" "kit-tidy not executable: output unchanged"
+[ -e "$logd/args" ] && fail "a non-executable kit-tidy was run" || pass
 
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

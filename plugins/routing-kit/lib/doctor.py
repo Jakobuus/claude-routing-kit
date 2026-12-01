@@ -201,8 +201,8 @@ def main():
     homes = {n: Path(getattr(a, 'home_'+n) or (os.environ.get('CODEX_HOME') if n == 'codex' else None) or str(Path.home()/('.'+n))) for n in ('claude','codex','gemini')}
     root = Path(a.repos_root or load(kit/'profile.json').get('repos_root') or str(Path.home()/'Developer/Projects')).expanduser()
     findings = []
-    def add(check, message):
-        findings.append({'check':check, 'message':message})
+    def add(check, message, problem=False):
+        findings.append({'check':check, 'message':message, **({'problem': True} if problem else {})})
     if a.fast:
         profile = load(kit/'profile.json')
         if not valid_profile(profile):
@@ -289,19 +289,24 @@ def main():
         seen = [e for e in map(parse_line, routes.read_text().splitlines() if routes.exists() else []) if str(e.get('time', '')) >= week_ago]
         if seen:
             add('media_jobs', 'media jobs: %d seen, %d routed' % (len(seen), sum(e.get('routed') is not False for e in seen)))
-        # Build copies the kit moved aside instead of deleting. Walking them takes time: full run only.
-        retained = kit/'retained'
-        copies = [d for d in (sorted(retained.iterdir()) if retained.is_dir() and not retained.is_symlink() else []) if d.is_dir() and not d.is_symlink() and not d.name.startswith('.')]
-        if copies:
-            total = 0
-            for copy in copies:
-                for folder, _, names in os.walk(copy):
-                    for name in names:
-                        try:
-                            total += os.lstat(os.path.join(folder, name)).st_size
-                        except OSError:
-                            pass
-            add('retained', 'retained build copies: %d, %.1f MB (kit-retained list; kit-retained prune --older-than DAYS)' % (len(copies), total/1e6))
+        # Workspaces that need a look because their work is not shown to be saved as a patch, wherever they
+        # are: kept in retained, left in a run folder, or in quarantine (lib/tidy.py summary: the same count
+        # and size as kit-retained list and the status file the session-start hook reads). They are never
+        # deleted automatically.
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('tidy', str(Path(__file__).with_name('tidy.py')))
+            tidy = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(tidy)
+            _, look, look_bytes = tidy.summary(str(kit))
+            over = look_bytes > tidy.policy.WARN_BYTES
+        except Exception:
+            look = 0
+        if look:
+            if over:
+                add('retained', 'kept build copies need a look: %d, %.1f GB, over the 10 GB mark; tell the owner now; kit-retained list --needs-look' % (look, look_bytes/1e9), problem=True)
+            else:
+                add('retained', 'kept build copies need a look: %d (%.1f GB of work that could not be saved as a patch); kit-retained list --needs-look' % (look, look_bytes/1e9))
     if a.setup:
         rows = setup_checks(kit, homes, findings)
         failures = sum(row['status'] == 'fix' for row in rows)

@@ -41,7 +41,7 @@ Set up https://github.com/Jakobuus/claude-routing-kit for me
 - Gives your agents a board for notes, claims and messages, so they can coordinate.
 - Suggests tools for media and document jobs based on what you have available.
 - Shows usage and reset information across your enabled plans with `kit-quota`.
-- Hands builds to Codex, Gemini or Jules and saves a patch you can review.
+- Hands builds to Codex, Gemini or Jules and saves a patch you can review. The build's working copy is deleted when the run ends and its work is proven to be in the patch, so builds do not fill your disk; `kit-tidy` does the housekeeping on its own.
 - Checks the kit's health with `kit-doctor` and lets you undo shared rules, skills and hooks.
 
 ## How you use it
@@ -60,7 +60,9 @@ Details: [What you get in 0.4](#what-you-get-in-04) · [Usage and build commands
 
 Claude Code, Codex or Antigravity can lead (Antigravity as lead is not tested end to end yet). Setup asks what plans and models you have and which agent should lead. Claude is the default.
 
-`kit-sync all` shares rules, skills and hooks. Shared skills are the kit's own skills plus skill folders listed under `skills` in your profile. Edit `skills` and `products` by hand in `~/.config/routing-kit/profile.json`; `kit-route` uses `products` to find options for media and document jobs.
+`kit-sync all` shares rules, skills and hooks, then the kit's commands (`kit-sync commands`, below). Shared skills are the kit's own skills plus skill folders listed under `skills` in your profile. Edit `skills` and `products` by hand in `~/.config/routing-kit/profile.json`; `kit-route` uses `products` to find options for media and document jobs.
+
+`kit-sync commands [--dir DIR] [--dry-run] [--undo]` is for a kit that is not installed as a Claude Code plugin (Codex, Gemini, or hooks synced by hand). Nothing then puts the kit's `bin/` folder on your PATH, so the names the rules use (`kit-quota`, `kit-codex-build`, ...) would not be found. This writes one small wrapper per kit command into a folder that is on your PATH: `--dir DIR`, or else `~/.claude/bin` or `~/.local/bin`, whichever is on your PATH (if neither is, it says so and you pass `--dir`). It never replaces a file of yours or follows a link, and `--undo` removes only the wrappers it wrote. When a session starts and the commands cannot be found, the start-up hook says where they are.
 
 `kit-sync repo PATH` moves a repo's rule files into one shared AGENTS.md and commits the change (undo with `git revert`). `kit-sync rules|skills|hooks --undo` (or `kit-sync all --undo`) takes out the kit's rules block, skill links and hook entries (and the Codex trust block it wrote at the end of config.toml, if it is still the last thing there). It never restores old copies. `kit-sync hooks` marks the kit's Codex hooks trusted in Codex's config.toml only after `kit-selftest --hooks` passes; a failed selftest removes the mark again. It leaves the `project_doc_max_bytes` line in Codex's config.toml; remove it by hand if you want. It refuses a rules block edited by hand unless you add `--force`.
 
@@ -83,9 +85,20 @@ Claude's week: it is not extra headroom. Readings older than 30 minutes show `(s
 |---|---|
 | Profile `claude_usage_db`, or `QUOTA_CLAUDE_DB` | Optional Claude usage database; unset uses the status-line readings. The environment setting takes priority. |
 | `QUOTA_STALE_SECS` | 1800 seconds before a reading is stale. |
-| Profile `claude_resets_file` | Optional JSON file for banked Claude resets; Codex banked resets are read live. |
+| Profile `claude_resets_file` | Optional JSON file for banked Claude resets, which you keep by hand. The quota line calls it `hand-kept list` and, once the list is 7 or more days old, says how old. Codex banked resets are read live. |
 | Profile `jules_daily_limit` | 100 jobs per day; set it to your Jules plan's limit. |
 | `QUOTA_*` test stubs | `QUOTA_CODEX_CMD`, `QUOTA_GEMINI_CMD`, `QUOTA_JULES_CMD` replace provider reads; `QUOTA_CLAUDE_RESETS_CMD` and `QUOTA_CODEX_RESETS_CMD` replace reset reads. `QUOTA_NOW` fixes the clock for tests. Leave these unset for normal use. |
+
+### kit-run-governor
+
+Stops a long unattended run that spends quota faster than it delivers. A JSON contract names
+the run, a `progress_cmd` that prints how many items are delivered, `expected_deliverables`,
+per-provider weekly `budgets` (percentage points of `kit-quota`), `stall_minutes` and
+`pace_margin`. `init` records the baseline, `check` prints one `OK ...` or `STOP budget|stall|pace ...`
+line (exit 3 on STOP, 4 when a reading fails), `resume [--new-budget-window]` clears a stop, `status`
+shows the last line. State lives in `state_dir` (default `~/.local/state/kit-run-governor/<run>`).
+Optional `ntfy_topic_file` gets one push on the first stop. Test stubs: `KIT_QUOTA_CMD`,
+`KIT_RUN_GOVERNOR_NOW`, `KIT_RUN_GOVERNOR_CURL`.
 
 ### kit-codex-build
 
@@ -95,8 +108,8 @@ is the default only when the profile key `codex_build_transport` is `paseo`
 Paseo-pill flag and does not change builds. `--paseo` and `--no-paseo` override the setting.
 Each Paseo run writes `result.md`, `log.txt` and `manifest.json` with its status, paths and
 cleanup details; `exit` in the manifest is a number. Nothing is archived before the patch is
-saved and checked. The copy is then deleted, or moved to `retained` if something in it is not
-saved (see kit-retained). The checked build is also kept as the branch `refs/heads/kit-codex/<run>` in the
+saved and checked. The copy is then thrown away when the run ends (see [What happens to a
+build's copy](#what-happens-to-a-builds-copy)). The checked build is also kept as the branch `refs/heads/kit-codex/<run>` in the
 source repo. Every exit after the run folder exists ends with
 `kit-codex-build: exit=N patch=PATH result=PATH`. A commit you make in the repo while a build
 runs does not break it. A Paseo run also keeps a short-lived `head-*` copy in the kit home, which a
@@ -122,6 +135,11 @@ New Paseo runs retry cleanup of earlier pending runs and retire stopped agents f
 runs, using their recorded identity and folder. Runs under temporary folders are skipped.
 If cleanup cannot be confirmed safe, the copy stays and the manifest records why.
 
+A Paseo run whose patch cannot be saved no longer stays pending for ever. The first later build
+after it ended more than 24 hours ago moves its copy to the kept copies with the reason
+(`kept: no build.patch saved (...)`) and closes the run. Why staging failed is in
+`staging.stderr` in the run folder and on the first line of `result.md`.
+
 ### kit-gemini-build
 
 Builds with Antigravity and saves a patch plus a manifest. When there is a checked patch, the
@@ -139,32 +157,224 @@ it is and print its path.
 | `KIT_AGY_IDLE_SECS` | 1800 seconds (30 minutes) without changes to worktree files or captured output before stopping the process group and saving its patch. |
 | `KIT_AGY_TIMEOUT_GRACE` | 60 seconds beyond the requested timeout before the wrapper stops the process. |
 
+### What happens to a build's copy
+
+A build works in a copy of your repo. You do not keep the copy; you keep the run's record: the
+patch (`build.patch`), the report (`result.md`), the logs, and what the patch cannot hold:
+
+- **Files the builder left** (a log it wrote, say) are saved in a place of that copy's own in the run
+  folder: `leftovers/` for the first copy of a run, `leftovers-2/` for the next, and so on, with the
+  listing beside it (`leftovers.txt`, `leftovers-2.txt`). At most 100 MB per copy, all of it or the copy
+  is kept. Caches, installed dependencies and build output (`node_modules`, `.venv`, `__pycache__` and
+  the like) are never saved and never keep a copy alive.
+- **Commits the builder made in the copy's own `.git`** are saved as a git bundle beside it
+  (`leftovers-commits.bundle`). Get them back with `git fetch <bundle> 'refs/*:refs/copy/*'`, or look at
+  what is in one with `git bundle list-heads <bundle>`. Commits the agent itself gave up (amended or
+  reset away) are not kept.
+
+A copy is deleted only by `kit-settle`, and only on proof (see below). A copy no agent was started in
+is first proved equal to the base commit it was made from. When the proof cannot be made, the copy is
+kept. That is the case for leftover files that do not fit 100 MB or cannot be saved; staged content that
+is in no commit; commits that only another branch, a tag or a stash reaches; a linked worktree on the
+copy's `.git`; a changed submodule entry; and a folder in the copy that is a mount point.
+
+| State of the run | What happens |
+|---|---|
+| The patch is saved and checked, and no agent can still be in the copy | `kit-settle` deletes the copy when the run ends, after its leftovers are saved in the record. |
+| The patch is saved and checked, but an agent may still be attached (an open Paseo agent, or a process with a file open in it) | The copy is kept, in `retained`. At every tidy that is 24 hours or more after the check, `kit-tidy` runs `kit-settle` on it, which proves the work is in the patch again before deleting; before that it is only rechecked. |
+| The work could not be shown to be in a checked patch (including a copy `kit-settle` answered "unsaved" for), or its run record, repo, base commit or age is not known | The copy is kept and never deleted automatically, at any age. These "need a look". |
+| The run left its copy in its run folder on purpose (a refused staging, `KIT_CODEX_KEEP_WORKTREE=1`), or a pending run without a live owner ended more than 24 hours ago | The copy stays where it is and "needs a look". |
+| A `kit-settle` that was killed left a copy in quarantine (a `.settling` folder next to where it was) | The next tidy puts a whole copy back where its name is free, and settles it again later. It deletes nothing there. What it cannot put back is listed and "needs a look". A copy whose deletion had begun is listed as `partial`: what is left may not be a whole copy, and nothing puts it back or finishes it. Only a person does, or `kit-retained prune --older-than DAYS` for a kept copy once it is that old. |
+| The patch is merged into your repo | The run's saved leftover files and their listings (`leftovers*`) and the `refs/heads/kit-codex/<run>` (or `refs/heads/kit-gemini/<run>`) branch the kit made are deleted. Never a copy, and never a `*-commits.bundle`: it is the only copy of commits the patch lacks, and goes with the record at 30 days. |
+| The run ended more than 30 days ago (and none of its files changed since) | The run record is deleted, and the branch the kit made for it with it. Never a record that still has a kept or quarantined copy, a live owner, a manifest that says pending or kept, or a manifest that cannot be read or does not say the run is done. |
+
+The kit's branch is deleted only when the run's manifest names it and the commit the kit made, the
+branch is still exactly that commit, it is not checked out anywhere, and its name is this run's own
+(`refs/heads/kit-codex/<run>` or `refs/heads/kit-gemini/<run>`, with `-` and a number at most). Runs from before the commit
+was recorded keep their branch.
+
+The copies that need a look hold work that exists nowhere else, so the kit tells you: at session
+start, in `kit-doctor`, and in `kit-retained list --needs-look`, more strongly once such copies
+pass 10 GB together. The warning counts them wherever they are: in `retained`, in run folders and in
+quarantine. You decide what happens to them: save the copy's patch yourself or decide it is not
+needed, then run `kit-settle RUN COPY REPO BASE` (below), or
+`kit-retained prune --older-than DAYS [--repo PATH]`.
+
+Kept copies live in the `retained` folder in the kit home, each with a `.why` note, or, for
+refused or `KIT_CODEX_KEEP_WORKTREE=1` runs, stay in place in their run folder
+(`runs/<run>/wt`). Agents run unconfined and could tamper with the run folder, so the checks
+behind this table are a safety net, not a guarantee.
+
+**What this means for a builder.** Staging skips regenerable folders that were not part of the
+copy the build started from. That is why a build that runs `npm install` still keeps its patch:
+hard-linked files inside `node_modules` no longer block it. The price: a new folder named like a
+cache or dependency folder never reaches the patch. The names are `node_modules`, `.venv`, `venv`,
+`__pycache__`, `.cache`, `.next`, `.nuxt`, `.output`, `.turbo`, `.svelte-kit`, `.parcel-cache`,
+`.vite`, `.gradle`, `.eggs`, `.tox`, `.nox`, `.hypothesis`, `.pytest_cache`, `.mypy_cache`,
+`.ruff_cache` and `*.egg-info` (the list is in `lib/workspace_files.py`). A folder your repo
+already tracks under such a name is treated as normal. Tell a builder not to put new source in
+folders with these names.
+
+### kit-settle
+
+Proves that a build copy's work is in the run's checked patch, saves what the builder left that a
+patch cannot hold, and deletes that copy. Anything it cannot prove stays where it is.
+
+```
+kit-settle RUN COPY REPO BASE          # prove, save leftovers and commits, delete the copy
+kit-settle --check RUN COPY REPO BASE  # the same proof, nothing moved, saved or deleted
+kit-settle --quarantined [DIR...]      # list what a killed settle left in quarantine
+kit-settle --recover [DIR...]          # put back the whole ones (deletes nothing), then list what is left
+```
+
+`RUN` is the run folder (it holds `build.patch`), `COPY` the copy (`RUN/wt` or
+`retained/<name>`), `REPO` your repo and `BASE` the commit the copy was made from. It prints one
+line and exits with the matching status: `deleted` (0), `unsaved: why` (10, the copy is untouched),
+`busy: why` (11, a process is in it, or something in the copy changed while it was checked) or
+`error: why` (4). Builds and `kit-tidy` call it for you; you
+call it yourself for a copy that "needs a look", after you saved its patch or decided it is not
+needed. It leaves the copy's `.why` note in `retained`; the next `kit-tidy` removes it once it is more than 24 hours old.
+
+### kit-tidy
+
+The one housekeeping command. It applies the table above. It deletes no copy itself: for a kept
+copy whose note says its work was saved (and, when an agent may have been in it, 24 hours after
+that) it runs `kit-settle` and reads the answer. It also deletes run records after 30 days, removes a
+run's saved leftover files and the kit's branch once the patch is merged (not its commits bundle), removes the note of a copy that
+is gone (more than 24 hours old, and nothing in quarantine for it), and cleans the kit's folder for
+throwaway clones (see kit-scratch). You do not need to run it. It starts by itself in the
+background at the start of every build and every session, at most once an hour, and never delays
+either. It exits 4 when `kit-settle` answered an error or something could not be deleted; that copy
+is counted as needing a look and tried again next time.
+
+```
+kit-tidy --dry-run     # show what it would do; change nothing
+kit-tidy --force       # run now, ignoring the once-an-hour limit
+```
+
+Each action is one line on the terminal and in `tidy.log` in the kit home. Only one tidy runs at
+a time. Setting `ROUTING_KIT_TIDY=off` in the environment stops the background runs.
+
 ### kit-retained
 
-A build copy is deleted as soon as its work is saved. For Codex, Gemini and the Kimi/GLM lane
-that means all of: `build.patch` is saved and applies to the base commit (or the run is a checked
-"no changes"); staging the copy again gives the same patch byte for byte, nothing git ignores
-was added, nothing is unreadable, and the copy's own `.git` has no stash or extra branch; and
-nothing is still working in it (Paseo: no open agent or child agent of the run; direct Codex and
-Gemini: also no process with its folder or a file open in the copy, checked with `lsof`; Kimi/GLM:
-the jail has ended). Otherwise the copy is kept: moved whole to the `retained` folder in the kit
-home with a `.why` note that says why, or, for refused, pending or explicitly kept runs, left in
-place in its run folder (`runs/<run>/wt`, the manifest says why). Copies no agent was started in
-are deleted. Agents run unconfined and could tamper with the run folder, so these checks are a
-safety net, not a guarantee. `kit-retained` lists and prunes only the copies under `retained`, which
-go only when you say so (copies left in a run folder are not managed by it); `kit-doctor` reports how many there are and their size. `kit-selftest`
-removes the copies of its own runs.
+Lists and prunes the kept copies in the `retained` folder.
 
 ```
-kit-retained list
-kit-retained prune --older-than DAYS
+kit-retained list [--repo PATH] [--needs-look]
+kit-retained prune --older-than DAYS [--repo PATH] [--dry-run]
 ```
 
-`DAYS` is required, a whole number of 1 or more; there is no default. A copy without a
-readable retention time is never pruned.
+`list` shows one line per copy: age in days, size, name, what happens next (`settled at the next
+tidy`, `rechecked at the next tidy`, `needs a look` or `age unknown`) and why. After them come the
+other workspaces that need a look, with their whole path: a copy in a run folder, one in
+quarantine. Then a total and how many need a look, the same count the warning uses.
+`--needs-look` shows only those; `--repo` only one repo's copies.
+
+`prune` is the one way a copy that needs a look goes, by your choice, without a proof. `DAYS` is
+required, a whole number of 1 or more; there is no default. It deletes the copies kept for more than
+that many days, whatever their state; `--dry-run` shows them and deletes nothing. A copy without a
+readable retention time is never pruned. It also deletes what is left of a kept copy whose deletion
+was cut short (listed as `partial`) once its note reaches `DAYS`. `kit-selftest` removes the copies
+of its own runs.
+
+### kit-scratch
+
+Unattended runs and agents leave scratch behind: replay copies, build copies, finished
+worktrees, temp folders. `kit-scratch` is the one narrow tool that may delete such leftovers. It
+works only inside scratch roots (`$KIT_HOME/scratch-roots.json`), and only removes what is provably
+unneeded: direct children of a root, and empty folders below it, that the root's `in_use_cmd` does
+not list (as the exact path or a parent or child of it), that nothing inside changed in the last
+`min_age` minutes (default 30), and that no process has open. Anything it cannot tell is kept. A
+path is resolved and checked to sit strictly inside a registered root before it is deleted; links
+are never followed; a git worktree is removed with `git worktree remove --force` and then
+`git worktree prune`. Every deletion is logged to `~/.local/state/kit-scratch/log`.
+
+**Throwaway clones.** An agent that needs a scratch clone should not use `/tmp`. The kit has its
+own folder for them:
+
+```
+kit-scratch new NAME                   # make a fresh folder there and print its path
+kit-scratch dir                        # print the kit's scratch folder (creates nothing)
+kit-scratch clean --item DIR --apply   # delete one such folder right now
+```
+
+`new` creates and registers the kit's folder when needed (owned by the kit, minimum age one
+day) and prints a fresh `<date>-NAME-<random>` folder in it. What sat idle there for a day is
+deleted by the next `kit-tidy`. `clean --item DIR` deletes one direct child of that folder at
+once, without waiting a day; it still keeps anything a process has open. It never touches another
+root's items. Without `--apply` it says what it would do.
+
+For roots of your own:
+
+```
+kit-scratch register --root DIR --owner NAME [--in-use-cmd CMD] [--min-age MIN]
+kit-scratch unregister --root DIR
+kit-scratch roots
+kit-scratch scan [--root DIR] [--json]     # dry run, the default view
+kit-scratch clean [--root DIR] --apply
+kit-scratch report                         # for prep-for-exit
+kit-scratch free-check --min-gb N          # clean, then exit 3 if still short
+```
+
+`in_use_cmd` prints one absolute path per line that must be kept. It is a shell command that `scan`
+and `clean` run, so keep `register` and `unregister` to the owner and allow only `scan`, `clean`,
+`report`, `free-check`, `roots`, `dir` and `new` in an agent's permissions. Registering `/`, `$HOME`, system
+folders, a git checkout or worktree, a protected folder or a parent of one (Vault, Developer,
+Desktop, Documents, Downloads, .claude, .codex, .config, .ssh under `$HOME`, plus any in
+`KIT_SCRATCH_PROTECTED`) or a root inside another root is refused. Clones inside a candidate go with
+it; a candidate that is itself a git checkout with commits on no remote or uncommitted changes is
+kept as "unpushed git work". Exit: 0 done, 2 bad usage or refused root, 3 disk low, 4 something could
+not be deleted.
+
+A root must lie strictly inside an allowed base even if the registry file is edited by hand:
+`~/.local/state`, `~/.cache`, `~/.config/routing-kit/runs`, `~/Vault-wt`, `~/Developer/worktrees`,
+`~/.paseo/worktrees`, `~/Developer/Projects/routing-kit-wt`, the system temp area, or a folder listed
+by the owner in `~/.config/routing-kit/scratch-bases` (one absolute path per line). A root is
+recognised by its inode and creation time, not the disk's device number, so it survives a restart;
+an old entry that no longer matches must be registered again. Git checkouts and
+worktrees inside a candidate are checked with safe git settings (no hooks, no fsmonitor, no network);
+uncommitted changes, stashes or commits on no remote keep the whole candidate ("unpushed git work in
+PATH"). `register --nested-git discard` turns that check off for a root that holds only disposable
+copies. The installed command has no test switches: it removes every `KIT_SCRATCH_*` variable, and
+tests use `tests/kit-scratch-test`.
+
+**Large working copies: clone, do not copy.** On macOS APFS, make big working copies with
+`cp -c -R SRC DEST` (clonefile). The copy shares disk blocks with the original until a file is
+modified, so a 5 GB replay copy costs almost nothing up front. `kit-scratch` deals with what
+remains once the run is over.
 
 Blocking hook guards get 10 seconds each. Lines in `hook-errors.log` include timestamps.
 The **Exploration, big reads, web research** row lists available research models.
+
+## What is new in 0.4.9
+
+- **A build's copy is deleted only on proof.** When a run ends, `kit-settle` shows that the copy's
+  work is in the checked patch, saves what a patch cannot hold (the files the builder left in
+  `leftovers*/`, up to 100 MB per copy; its own commits as `leftovers*-commits.bundle`; caches and
+  installed dependencies are never saved), and deletes the copy. Anything it cannot prove stays:
+  leftovers that do not fit, staged content in no commit, commits on another branch or a stash, a
+  linked worktree, a changed submodule entry, a mount point. A copy whose deletion was cut short is
+  listed as `partial` and left to you. Commits an agent itself discarded are not kept.
+- **Copies that cannot be proven are never deleted for you, and you are warned.** At session start and
+  in `kit-doctor` the kit counts every copy that needs a look, in `retained`, in run folders and in
+  quarantine, by the disk they hold. Look at them with `kit-retained list --needs-look`; then
+  `kit-settle RUN COPY REPO BASE` or `kit-retained prune --older-than DAYS`.
+- **`kit-tidy` does the housekeeping by itself.** It runs in the background at every build and
+  session, at most hourly. It settles kept copies that are safe to settle, deletes run records after
+  30 days and the branch the kit made for them (only that exact branch, never through a symbolic
+  ref), and drops a merged run's leftover files. It never deletes a copy itself. A run record whose
+  manifest does not say a known cleanup value is kept. `kit-tidy --dry-run` shows what it would do.
+- **`kit-retained` gains `list --needs-look` and `prune --dry-run`.**
+- **Builds that run `npm install` keep their patch.** Hard-linked files in a new `node_modules` no
+  longer block it. A new folder named like a cache or dependency folder never reaches the patch.
+- **Throwaway clones have a home.** `kit-scratch new NAME` gives an agent a fresh folder, and the kit
+  deletes what sat idle there for a day. Scratch roots survive a restart.
+- **Stuck Paseo runs end.** A run whose patch cannot be saved is moved to the kept copies after 24
+  hours, with the reason.
+- **Kit commands work by name.** `kit-sync commands` (part of `kit-sync all`) puts a wrapper for each
+  command on your PATH when the kit is not a plugin.
+- **Quota line.** The Claude "resets banked" part says it is a hand-kept list, and its age once
+  it is a week old.
 
 ## What is new in 0.4.8
 
@@ -334,7 +544,7 @@ and may train on it. So the kit only ever runs them inside the macOS sandbox, th
 - They see a fresh copy of your committed code and nothing else: not your home folder, your keys,
   or files git ignores.
 The patch is built from a fresh clone of your repo and a private snapshot of the helper's output after the helper has stopped, so a helper's leftovers cannot change the patch. Codex and Gemini themselves run with full access to your machine under your own account; Kimi and GLM run locked in the Mac's sandbox.
-- The copy is deleted when the job ends if its work is saved (otherwise it goes to `retained`, see kit-retained). What you keep is a patch file (`build.patch`, in the
+- The copy is deleted when the job ends (see [What happens to a build's copy](#what-happens-to-a-builds-copy)). What you keep is a patch file (`build.patch`, in the
   job's run folder under `~/.config/routing-kit/runs`); apply it with `git apply`. Set
   `ROUTING_KIT_KEEP_RUNS=1` to keep the copy for debugging.
   A build that leaves a nested git repo (submodules), a FIFO or a hard-linked file in the copy is refused.

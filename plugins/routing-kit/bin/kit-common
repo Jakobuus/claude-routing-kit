@@ -102,8 +102,9 @@ kit_jq() {
 # kit_python3 ARGS... — same idea as kit_jq, for python3.
 kit_python3() {
   kit_require_python3
-  # -I: never put the current folder (which may be agent-written) on sys.path.
-  "$KIT_PYTHON3_BIN" -I "$@"
+  # -I: never put the current folder (which may be agent-written) on sys.path. -B: never write bytecode
+  # (__pycache__) next to the kit's own files; -I ignores PYTHONDONTWRITEBYTECODE, so it has to be a flag.
+  "$KIT_PYTHON3_BIN" -B -I "$@"
 }
 
 # kit_mtime FILE — FILE's mtime as epoch seconds, or empty on error. BSD

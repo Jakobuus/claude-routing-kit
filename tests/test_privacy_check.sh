@@ -115,5 +115,14 @@ assert_exit 1 "PNG iTXt: UTF-8 private name caught" -- env ROUTING_KIT_PRIVATE_L
 mkpng "$dp/t.png" type "zanZ"
 assert_exit 1 "PNG chunk type holding a private term caught" -- env ROUTING_KIT_PRIVATE_LIST="$pu/banned.txt" "$PC" "$dp"; rm "$dp/t.png"
 
+# A check must leave its installation clean, including on Python builds that
+# write import bytecode by default. Refresh checks that same clone afterwards.
+inst=$(mktmp)
+mkdir -p "$inst/scripts" "$inst/plugins/routing-kit/lib" "$inst/clean"
+cp "$PC" "$inst/scripts/privacy-check"
+cp "$(dirname "$PC")/../plugins/routing-kit/lib/secret_patterns.py" "$inst/plugins/routing-kit/lib/"
+assert_exit 0 "a copied privacy check passes on a clean tree" -- env -u PYTHONDONTWRITEBYTECODE "$inst/scripts/privacy-check" "$inst/clean"
+assert_eq "secret_patterns.py" "$(ls -A "$inst/plugins/routing-kit/lib")" "privacy check writes no bytecode beside its own files"
+
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

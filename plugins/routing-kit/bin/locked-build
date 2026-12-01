@@ -10,7 +10,8 @@
 # The jail's home/cfg/tmp are deleted when the run ends, on every exit path. So is the repo copy
 # (wt), when its work is saved: build.patch is saved and applies to the base commit (or the run is a
 # checked "no changes") and nothing in the copy is outside the patch. Otherwise the copy is moved to
-# $KIT_HOME/retained with the reason (kit-retained lists and deletes those). The result is
+# $KIT_HOME/retained with the reason (kit-retained lists those; kit-tidy deletes them once their work is
+# saved). Files the patch cannot hold are first saved in <run dir>/leftovers. The result is
 # <run dir>/build.patch (apply it with `git apply`); ROUTING_KIT_KEEP_RUNS=1 keeps the copy for
 # debugging.
 # A copy holding a nested git repo, a FIFO or a hard-linked file is refused (exit 4).
@@ -296,7 +297,7 @@ esac
 # --- Step 8: start the gate now that canaries passed; learn its real port ---
 gate_port_file="$run_dir/gate-port"
 gate_stderr="$run_dir/gate-stderr.log"
-printf '%s\n' "$key" | /usr/bin/python3 "$GATE_PY" \
+printf '%s\n' "$key" | /usr/bin/python3 -B "$GATE_PY" \
   --upstream "$base_url" --port-file "$gate_port_file" \
   >"$run_dir/gate-stdout.log" 2>"$gate_stderr" &
 gate_pid=$!

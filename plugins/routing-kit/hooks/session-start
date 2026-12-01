@@ -197,6 +197,28 @@ if notes or claims:
 PYCODE
 )
 
+# Kept build copies whose work could not be saved as a patch (they are never deleted automatically): one
+# line, from the status file kit-tidy writes ("<count> <KB> <epoch>"). Cheap on purpose: one small file is
+# read, no folder is walked. Count 0, no file, a link or anything unreadable: nothing is printed.
+kept_line=""
+kept_file="$KIT_HOME/cache/kept-copies.status"
+if [ -f "$kept_file" ] && [ ! -L "$kept_file" ]; then
+  read -r kept_n kept_kb _ < <(head -c 200 "$kept_file" 2>/dev/null) 2>/dev/null || kept_n=""
+  case "${kept_n:-x}${kept_kb:-x}" in
+    *[!0-9]*) ;;
+    *)
+      if [ "$kept_n" -gt 0 ] 2>/dev/null; then
+        kept_gb=$(awk -v kb="$kept_kb" 'BEGIN { printf "%.1f", kb * 1024 / 1e9 }')
+        if [ $((kept_kb * 1024)) -gt 10000000000 ]; then
+          kept_line="Kept build copies need a look: $kept_n, $kept_gb GB, over the 10 GB mark. Tell the owner now; kit-retained list --needs-look."
+        else
+          kept_line="Kept build copies need a look: $kept_n ($kept_gb GB of work that could not be saved as a patch). Tell the owner; kit-retained list --needs-look."
+        fi
+      fi
+      ;;
+  esac
+fi
+
 # One line when the routing guide is stale or its date unreadable; nothing
 # otherwise. kit-guide-check always exits 0.
 guide_line=""
@@ -204,11 +226,15 @@ if [ -x "$PLUGIN_ROOT/bin/kit-guide-check" ]; then
   guide_line=$("$PLUGIN_ROOT/bin/kit-guide-check" --profile "$PROFILE_PATH" 2>/dev/null)
 fi
 
-# Under Codex or Gemini the kit's bin folder is not reliably on PATH (Claude
-# Code's plugin system puts it there): say where the commands are, right before
-# the table. The path is shell-quoted when it needs it.
+# Under Codex or Gemini the kit's bin folder is not reliably on PATH: say where
+# the commands are, right before the table. Claude Code's plugin system puts the
+# folder on PATH, but a kit installed by `kit-sync hooks` has nothing doing that
+# (`kit-sync commands` fixes it), so Claude gets the line too when kit-retained,
+# a command with no other reason to exist, does not resolve to an executable.
+# The path is shell-quoted when it needs it.
 bin_line=""
-if [ "$MAIN_AGENT" != claude ]; then
+kit_cmd_path=$(command -v kit-retained 2>/dev/null)
+if [ "$READER" != claude ] || [ ! -x "$kit_cmd_path" ] || [ -d "$kit_cmd_path" ]; then
   bin_line="Kit commands live in $(kit_shell_quote "$PLUGIN_ROOT/bin"); call them by full path if they are not on PATH."
 fi
 
@@ -226,7 +252,8 @@ $guide_line"
   fi
   output="$output${doctor_line:+
 $doctor_line}${board_line:+
-$board_line}"
+$board_line}${kept_line:+
+$kept_line}"
 }
 
 # drop_section HEADING: the rules without the "## HEADING" section.
@@ -236,7 +263,8 @@ drop_section() {
 
 # Claude Code cuts hook output at 10,000 characters. Stay inside BUDGET by
 # dropping whole sections in a fixed order: Costly tools, then Long jobs. The
-# table, its Note lines and the stale-guide line always stay.
+# table, its Note lines and the stale-guide line always stay. If the optional lines alone are still too
+# long they go too: the board line first, the doctor line next, the kept-copies warning last.
 BUDGET=9400
 # Sizes are counted in bytes, the same in every locale (the text has non-ASCII
 # characters, and bash would count characters or bytes depending on LANG).
@@ -255,6 +283,10 @@ if [ "$(out_len)" -gt "$BUDGET" ]; then
   rules="routing-kit rules are too long to load; reinstall the kit."
   assemble
 fi
+# Still over (the optional lines alone are too long): drop them, the kept-copies warning last.
+if [ "$(out_len)" -gt "$BUDGET" ]; then board_line=""; assemble; fi
+if [ "$(out_len)" -gt "$BUDGET" ]; then doctor_line=""; assemble; fi
+if [ "$(out_len)" -gt "$BUDGET" ]; then kept_line=""; assemble; fi
 
 # Gemini's model list comes from `agy models`, which needs the network: refresh
 # it in the background, detached, at most once per 24 h, and only for a profile
@@ -293,6 +325,12 @@ then
     fi
     rmdir "$lock" 2>/dev/null
   fi
+fi
+
+# The kit's housekeeping (kit-tidy limits itself to one run an hour and returns at once) runs detached,
+# after everything the hook prints is decided: nothing it does can change or delay the output or the exit code.
+if [ -f "$PLUGIN_ROOT/bin/kit-tidy" ] && [ -x "$PLUGIN_ROOT/bin/kit-tidy" ]; then
+  ( "$PLUGIN_ROOT/bin/kit-tidy" --background </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1
 fi
 
 printf '%s\n' "$output"

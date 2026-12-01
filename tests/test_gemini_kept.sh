@@ -79,6 +79,6 @@ chmod +x "$T/bin/agy-forge"
 KIT_AGY_BIN="$T/bin/agy-forge" "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name forged --brief "$T/brief" --model stub >/dev/null 2>&1
 assert_eq 0 "$?" "forged marks: build succeeds"
 run=$(find "$T/home/runs" -mindepth 1 -maxdepth 1 -type d -name '*-forged-*' | head -1)
-assert_eq unique-work "$(cat "$T/home/retained/$(basename "$run")/artifact.json" 2>/dev/null)" "forged marks do not get a Gemini build's copy deleted"
+assert_eq unique-work "$(cat "$run/leftovers/artifact.json" 2>/dev/null)" "forged marks do not get a Gemini build's copy deleted before its ignored file is saved in the record"
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -8,6 +8,42 @@ printf '%s\n' '{"resets":[{"type":"weekly","expires":2000100000},{"type":"fable"
 out=$(bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json)
 assert_eq 2 "$(printf '%s' "$out" | jq -r '.claude.resets.available')" 'default reset file'
 assert_eq 1 "$(printf '%s' "$out" | jq -r '.claude.resets.fable')" 'reset types'
+# The Claude reset list is hand-kept: the line says so, and how old it is once it is 7+ days old.
+NOW=$QUOTA_NOW
+ledger() {  # ledger <updated-json-fragment or empty> : writes the fixture with one expired entry
+  printf '{%s"resets":[{"type":"weekly","expires":%s},{"type":"fable","expires":%s},{"type":"fable","expires":%s},{"type":"weekly","expires":%s}]}\n' \
+    "$1" "$((NOW+864000))" "$((NOW+1000000))" "$((NOW+1200000))" "$((NOW-5))" > "$T/claude-resets.json"
+}
+dated() { python3 -c "import datetime,sys;print((datetime.datetime.fromtimestamp($NOW,datetime.timezone.utc)-datetime.timedelta(days=$1)).strftime('%Y-%m-%d'))"; }
+claude_part() { TZ=UTC bash "$ROOT/plugins/routing-kit/bin/kit-quota" | sed 's/ │.*//'; }
+for days in 0 6 7 15; do
+  ledger "\"updated\":\"$(dated "$days")\","
+  part=$(claude_part)
+  assert_contains "$part" "3 resets banked (1 weekly, 2 Fable; next expires" "expired entry not counted, $days days"
+  if [ "$days" -lt 7 ]; then
+    assert_contains "$part" '; hand-kept list)' "no age under 7 days ($days)"
+  else
+    assert_contains "$part" "; hand-kept list, ${days}d old)" "age shown at $days days"
+  fi
+done
+ledger ''
+assert_contains "$(claude_part)" '; hand-kept list, age unknown)' 'no updated field'
+ledger '"updated":"not-a-date",'
+assert_contains "$(claude_part)" '; hand-kept list, age unknown)' 'malformed updated date'
+ledger "\"updated\":\"$(dated 15)\","
+out=$(bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json)
+assert_eq ledger "$(printf '%s' "$out" | jq -r .claude.resets.source)" 'json source ledger'
+assert_eq "$(dated 15)" "$(printf '%s' "$out" | jq -r .claude.resets.updated)" 'json ledger updated date'
+assert_eq 3 "$(printf '%s' "$out" | jq -r .claude.resets.available)" 'json count unchanged'
+ledger '"updated":"nope",'
+assert_eq null "$(bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json | jq -r .claude.resets.updated)" 'json updated null when unreadable'
+# Codex: live, never labelled hand-kept, same text as before.
+printf '#!/bin/bash\necho "1 %s"\n' "$((NOW+864000))" > "$T/codex-resets"; chmod +x "$T/codex-resets"
+printf '%s\n' '{"claude_plan":"none","codex":"pro","gemini":"none","jules":false}' > "$T/profile.json"
+out=$(TZ=UTC QUOTA_CODEX_CMD=/bin/echo QUOTA_CODEX_RESETS_CMD="$T/codex-resets" bash "$ROOT/plugins/routing-kit/bin/kit-quota")
+assert_eq 'Codex 5h – · wk – · 1 reset banked (next expires 28 May)' "$out" 'Codex resets text unchanged'
+assert_eq live "$(TZ=UTC QUOTA_CODEX_CMD=/bin/echo QUOTA_CODEX_RESETS_CMD="$T/codex-resets" bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json | jq -r .codex.resets.source)" 'json source live'
+printf '%s\n' '{"claude_plan":"max","codex":"none","gemini":"none","jules":false}' > "$T/profile.json"
 # Exercise the native Gemini parser with fresh cached API replies.
 export KIT_AGY_BIN="$T/missing-agy"
 base=$(date +%s)

@@ -897,7 +897,8 @@ run_sweep_stale() {
 # The whole name is compared, never a prefix: a name with a newline, a space or anything else in it is
 # not the kit's, whatever it starts with.
 _run_kit_name() {
-  local name="$2" rest
+  # Shell bracket ranges follow collation in bash 3.2; the generators use ASCII only.
+  local LC_ALL=C name="$2" rest
   case "$1" in
     scratch) rest="${name#kit-build-git.}"; [ "$name" = "kit-build-git.$rest" ] && [ "${#rest}" -eq 6 ] || return 1
              case "$rest" in *[!A-Za-z0-9]*) return 1 ;; esac ;;

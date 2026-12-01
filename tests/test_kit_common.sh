@@ -338,5 +338,10 @@ assert_eq 5 "$(kit_canary_verdict "$log" 0)" "status 0 with no summary line at a
 printf 'CANARY SUMMARY pass=5 fail=0garbage env_fail=0\n' > "$log"
 assert_eq 5 "$(kit_canary_verdict "$log" 0)" "status 0 with a malformed summary -> 5, never a silent 0"
 
+# Collation must not make accented letters safe as unquoted ASCII shell words.
+if locale -a 2>/dev/null | LC_ALL=C grep -Eiq '^en_US\.(UTF-8|utf8)$'; then
+  assert_eq "'ébc'" "$(LC_ALL=en_US.UTF-8 kit_shell_quote 'ébc')" 'shell quoting uses the ASCII allowlist under UTF-8'
+fi
+
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

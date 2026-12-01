@@ -22,12 +22,12 @@ case "$1" in
       # From the kit's cache folder, never the caller's: an untrusted project folder
       # could carry an agy config of its own.
       if (cd "$cache_home/cache" && agy models </dev/null) > "$tmp.raw" 2>/dev/null; then
-        awk '$1 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($1)>=3 && length($1)<=61 {print $1}' "$tmp.raw" > "$tmp"
+        LC_ALL=C awk '$1 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($1)>=3 && length($1)<=61 {print $1}' "$tmp.raw" > "$tmp"
         [ ! -s "$tmp" ] || mv "$tmp" "$file" || exit 4
       fi
     fi
     [ -r "$file" ] || exit 4
-    result=$(awk '$1 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($1)>=3 && length($1)<=61 {print $1}' "$file")
+    result=$(LC_ALL=C awk '$1 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($1)>=3 && length($1)<=61 {print $1}' "$file")
     [ -n "$result" ] || exit 4
     printf '%s\n' "$result" ;;
   *) exit 4 ;;

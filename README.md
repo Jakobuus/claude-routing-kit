@@ -346,6 +346,12 @@ remains once the run is over.
 Blocking hook guards get 10 seconds each. Lines in `hook-errors.log` include timestamps.
 The **Exploration, big reads, web research** row lists available research models.
 
+## What is new in 0.4.10
+
+- **Stale-folder sweeps recognise the kit's own names the same way in every language setting.**
+  Before, under a UTF-8 locale, an old folder with capitals in its name could be swept although the kit
+  had not made it.
+
 ## What is new in 0.4.9
 
 - **A build's copy is deleted only on proof.** When a run ends, `kit-settle` shows that the copy's

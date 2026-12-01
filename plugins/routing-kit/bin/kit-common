@@ -309,6 +309,7 @@ kit_git() {
 # kit_shell_quote WORD — WORD as one shell word. Plain words stay as they are;
 # anything else is single-quoted, with each ' written as '\''.
 kit_shell_quote() {
+  local LC_ALL=C  # The unquoted allowlist is ASCII, regardless of collation.
   case "$1" in
     *[!A-Za-z0-9_./:+@%-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
     *) printf '%s' "$1" ;;

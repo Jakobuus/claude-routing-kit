@@ -469,6 +469,15 @@ if [ -f "$outside/keep.txt" ] && [ "$(cat "$outside/keep.txt")" = precious ]; th
 if [ -x "$outside/keep.txt" ]; then fail "chmod -R followed a symlink out of the run dir (made the outside file executable)"; else pass; fi
 if [ -r "$outside" ] && [ -w "$outside" ]; then pass; else fail "chmod/rm touched the symlink's target dir"; fi
 
+# Exercise every stale-sweep case in both collation settings, even when the caller uses C.
+sweep_locales=C
+if locale -a 2>/dev/null | LC_ALL=C grep -Eiq '^en_US\.(UTF-8|utf8)$'; then
+  sweep_locales="$sweep_locales en_US.UTF-8"
+else
+  echo 'SKIP stale sweeps under en_US.UTF-8: locale not installed'
+fi
+
+for sweep_locale in $sweep_locales; do
 # --- stale sweep: run_export cleans old run dirs, leaves young ones ---
 src=$(mk_src_repo)
 home=$(mktmp)
@@ -478,7 +487,7 @@ old_nonrun="$home/runs/not-a-run-dir"          # a plain file in runs/ is never 
 echo keepme > "$old_nonrun"
 touch -t 202001010000 "$old_run"
 touch -t 202001010000 "$old_nonrun"
-newrun=$(env ROUTING_KIT_HOME="$home" bash -c ". \"$EXPORT_SH\"; run_export \"$src\" sweeprun" 2>"$home/sweep-stderr")
+newrun=$(env LC_ALL="$sweep_locale" ROUTING_KIT_HOME="$home" bash -c ". \"$EXPORT_SH\"; run_export \"$src\" sweeprun" 2>"$home/sweep-stderr")
 assert_eq 0 "$?" "run_export still succeeds with stale dirs around"
 left=""
 for d in wt home cfg tmp; do [ -e "$old_run/$d" ] && left="$left $d"; done
@@ -491,14 +500,16 @@ assert_eq "" "$(cat "$home/sweep-stderr")" "stale sweep is quiet"
 # 23 hours old is still young
 run23=$(fill_run "$home" "$src")
 touch -t "$(date -v-23H +%Y%m%d%H%M 2>/dev/null || date -d '23 hours ago' +%Y%m%d%H%M)" "$run23"
-env ROUTING_KIT_HOME="$home" bash -c ". \"$EXPORT_SH\"; run_export \"$src\" sweeprun2" >/dev/null 2>&1
+env LC_ALL="$sweep_locale" ROUTING_KIT_HOME="$home" bash -c ". \"$EXPORT_SH\"; run_export \"$src\" sweeprun2" >/dev/null 2>&1
 if [ -d "$run23/wt/.git" ]; then pass; else fail "stale sweep removed a 23-hour-old run dir"; fi
 # ROUTING_KIT_KEEP_RUNS=1 keeps old copies too, silently
 old2=$(fill_run "$home" "$src")
 touch -t 202001010000 "$old2"
-env ROUTING_KIT_HOME="$home" ROUTING_KIT_KEEP_RUNS=1 bash -c ". \"$EXPORT_SH\"; run_export \"$src\" sweeprun3" >/dev/null 2>"$home/sweep-stderr2"
+env LC_ALL="$sweep_locale" ROUTING_KIT_HOME="$home" ROUTING_KIT_KEEP_RUNS=1 bash -c ". \"$EXPORT_SH\"; run_export \"$src\" sweeprun3" >/dev/null 2>"$home/sweep-stderr2"
 if [ -d "$old2/wt/.git" ]; then pass; else fail "ROUTING_KIT_KEEP_RUNS=1 did not stop the stale sweep"; fi
 assert_eq "" "$(cat "$home/sweep-stderr2")" "stale sweep under KEEP_RUNS is quiet"
+
+done
 
 # === review round 1 fixes =====================================================
 # --- run_stage_and_diff keeps binary changes (git diff --binary) ---
@@ -548,6 +559,7 @@ fail_export "$home" "$src" "remote remove" ROUTING_KIT_KEEP_RUNS=1 >/dev/null
 assert_eq 2 "$?" "run_export exits 2 on failure under KEEP_RUNS"
 if [ -d "$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)/wt" ]; then pass; else fail "KEEP_RUNS=1 should keep the half-made copy"; fi
 
+for sweep_locale in $sweep_locales; do
 # --- stale sweep skips a run whose owner.pid is a live process ---
 src=$(mk_src_repo)
 home=$(mktmp)
@@ -561,11 +573,13 @@ echo "$live_pid" > "$live_run/owner.pid"
 echo "$dead_pid" > "$dead_run/owner.pid"
 echo "not-a-pid" > "$junk_run/owner.pid"
 for r in "$live_run" "$dead_run" "$junk_run"; do touch -t 202001010000 "$r"; done
-env ROUTING_KIT_HOME="$home" bash -c ". \"$EXPORT_SH\"; run_export \"$src\" ownerrun" >/dev/null 2>&1
+env LC_ALL="$sweep_locale" ROUTING_KIT_HOME="$home" bash -c ". \"$EXPORT_SH\"; run_export \"$src\" ownerrun" >/dev/null 2>&1
 { kill "$live_pid"; wait "$live_pid"; } 2>/dev/null
 if [ -d "$live_run/wt/.git" ] && [ -d "$live_run/home" ]; then pass; else fail "stale sweep deleted a run whose owner.pid is alive"; fi
 if [ -e "$dead_run/wt" ]; then fail "stale sweep kept a run whose owner is dead"; else pass; fi
 if [ -e "$junk_run/wt" ]; then fail "stale sweep kept a run with a garbage owner.pid"; else pass; fi
+done
+
 # run_claim writes the calling shell's pid
 claim_run=$(mktmp)
 out=$(bash -c '. "$1"; run_claim "$2"; echo $$' _ "$EXPORT_SH" "$claim_run")
@@ -926,13 +940,14 @@ assert_contains "$out" "exit=4" "a staging that is refused (a hard-linked file) 
 assert_eq "" "$(find "$PR_HOME/scratch" -mindepth 1 -maxdepth 1 -name 'kit-build-git.*' 2>/dev/null)" "no staging scratch folder is left after a refused staging"
 case "$out" in *unbound*) fail "the cleanup trap reported an unbound variable: $out" ;; *) pass ;; esac
 
+for sweep_locale in $sweep_locales; do
 # Starting an export sweeps only old staging directories.
 home=$(mktmp)
 src=$(mk_src_repo)
 mkdir -p "$home/scratch/kit-build-git.oLd001/git" "$home/scratch/kit-build-git.fRe5h1" "$home/scratch/kit-build-git.live01"
 echo $$ > "$home/scratch/kit-build-git.live01/owner.pid"
 touch -t 200001010000 "$home/scratch/kit-build-git.oLd001" "$home/scratch/kit-build-git.live01"
-env ROUTING_KIT_HOME="$home" bash -c '. "$1"; run_export "$2" sweep >/dev/null' _ "$EXPORT_SH" "$src"
+env LC_ALL="$sweep_locale" ROUTING_KIT_HOME="$home" bash -c '. "$1"; run_export "$2" sweep >/dev/null' _ "$EXPORT_SH" "$src"
 [ ! -e "$home/scratch/kit-build-git.oLd001" ] && pass || fail 'old scratch survived build start'
 [ -d "$home/scratch/kit-build-git.fRe5h1" ] && pass || fail 'fresh scratch swept'
 [ -d "$home/scratch/kit-build-git.live01" ] && pass || fail 'old scratch of a live owner swept'
@@ -943,21 +958,25 @@ env ROUTING_KIT_HOME="$home" bash -c '. "$1"; run_export "$2" sweep >/dev/null' 
 home=$(mktmp); here=$(mktmp); src=$(mk_src_repo)
 nl='
 '
-mkdir -p "$home/scratch/kit-build-git.aaaaaa${nl}victim" "$home/head-${nl}victi" "$home/settle-${nl}victim1" "$home/runs/old-run${nl}victim/wt" \
-  "$home/scratch/kit-build-git.old" "$home/scratch/kit-build-git.abc de" "$home/head-toolong1" "$home/settle-UPPER123" "$home/settle-abc" \
+mkdir -p "$home/scratch/kit-build-git.aaaaaa${nl}victim" "$home/head-${nl}victi" "$home/settle-${nl}victim1" "$home/runs/old-run${nl}victim/wt" "$home/runs/old-rún/wt" \
+  "$home/scratch/kit-build-git.old" "$home/scratch/kit-build-git.abc de" "$home/head-toolong1" "$home/settle-UPPER123" "$home/settle-abc" "$home/scratch/kit-build-git.ébc123" "$home/head-ébc123" \
   "$home/scratch/kit-build-git.aaaaaa" "$home/head-bBbB12" "$home/settle-ab_12cde" "$home/runs/victim/wt"
 for v in victim victi victim1 kit-build-git.aaaaaa head- settle- old-run; do mkdir -p "$here/$v"; echo precious > "$here/$v/f"; done
 echo precious > "$home/runs/victim/wt/f"
 find "$home/scratch" "$home/runs" -mindepth 1 -maxdepth 1 -exec touch -t 200001010000 {} +
 find "$home" -mindepth 1 -maxdepth 1 \( -name 'head-*' -o -name 'settle-*' \) -exec touch -t 200001010000 {} +
 touch "$home/runs/victim"   # a young run folder beside the oddly named old one
-( cd "$here" && env ROUTING_KIT_HOME="$home" bash -c '. "$1"; run_export "$2" sweep >/dev/null' _ "$EXPORT_SH" "$src" )
+( cd "$here" && env LC_ALL="$sweep_locale" ROUTING_KIT_HOME="$home" bash -c '. "$1"; run_export "$2" sweep >/dev/null' _ "$EXPORT_SH" "$src" )
 assert_eq "precious precious precious precious precious precious precious" "$(cat "$here"/*/f | tr '\n' ' ' | sed 's/ $//')" "a stale folder with a newline in its name: nothing in the caller's working directory is deleted"
 assert_eq "precious" "$(cat "$home/runs/victim/wt/f" 2>/dev/null)" "... nor a young run folder whose name is the second line of an old one's"
 assert_eq "no no no" "$([ -e "$home/scratch/kit-build-git.aaaaaa" ] && echo yes || echo no) $([ -e "$home/head-bBbB12" ] && echo yes || echo no) $([ -e "$home/settle-ab_12cde" ] && echo yes || echo no)" "stale folders with exactly the kit's names are swept"
 left=$(cd "$home" && find scratch . -mindepth 1 -maxdepth 1 \( -name 'kit-build-git.*' -o -name 'head-*' -o -name 'settle-*' \) -print0 | tr -dc '\0' | wc -c | tr -d ' ')
-assert_eq "8" "$left" "every other name is left alone: a newline in it, too short, too long, a space, other letters"
+[ -d "$home/settle-UPPER123" ] && pass || fail "settle-UPPER123 swept under $sweep_locale: Python mkdtemp never uses capitals"
+assert_eq "10" "$left" "every other name is left alone: a newline in it, too short, too long, a space, other letters"
+[ -d "$home/runs/old-rún/wt" ] && pass || fail "an accented run name was cleaned under $sweep_locale"
 [ -d "$home/runs/old-run${nl}victim/wt" ] && pass || fail "an old run folder whose name is not one the kit makes is not cleaned"
+
+done
 
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

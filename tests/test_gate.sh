@@ -232,7 +232,17 @@ assert_contains "$final_out" "chunk3" "streamed response contains chunk3"
 
 # the upstream must have received the real key as a Bearer token, not the
 # client's x-api-key
-last_req=$(tail -n 1 "$UPSTREAM_LOG")
+# A later unrelated request must not become the subject of the auth assertions.
+curl -s --max-time 5 "$BASE_URL/unrelated" >/dev/null 2>&1
+last_req=$(/usr/bin/python3 - "$UPSTREAM_LOG" <<'REQUEST'
+import json, sys
+with open(sys.argv[1]) as source:
+    matches = [row for row in map(json.loads, source)
+               if row["method"] == "POST" and row["path"] == "/v1/messages"]
+assert len(matches) == 1, "expected one request for the streaming test"
+print(json.dumps(matches[0]))
+REQUEST
+)
 auth_seen=$(echo "$last_req" | /usr/bin/python3 -c '
 import json, sys
 rec = json.loads(sys.stdin.read())

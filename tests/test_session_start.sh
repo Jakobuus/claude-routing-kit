@@ -212,17 +212,18 @@ cat > "$fb/agy" <<'EOF'
 echo "$$" >> "$FAKE_AGY_DIR/pids"
 echo call >> "$FAKE_AGY_DIR/count"
 sleep 30
+touch "$FAKE_AGY_DIR/completed"
 EOF
 chmod +x "$fb/agy"
 d=$(mktmp); mkdir -p "$d/.config/routing-kit"; RK="$d/.config/routing-kit"
 printf '{"version":1,"claude_plan":"pro","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$RK/profile.json"
-start=$(python3 -c 'import time; print(int(time.time()*1000))')
+start=$SECONDS
 out=$(env FAKE_AGY_DIR="$fb" PATH="$fb:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$RK" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK")
 code=$?
-elapsed=$(( $(python3 -c 'import time; print(int(time.time()*1000))') - start ))
 assert_eq 0 "$code" "gemini hook exits 0"
 assert_contains "$out" "## Your routing table" "gemini hook still prints the table"
-if [ "$elapsed" -lt 2000 ]; then pass; else fail "hook with a 30 s fake agy took ${elapsed} ms"; fi
+assert_eq no "$([ -e "$fb/completed" ] && echo yes || echo no)" "hook returns before agy completes its 30 s sleep"
+if [ "$((SECONDS-start))" -lt 20 ]; then pass; else fail "hook waited for a 30 s agy refresh"; fi
 sleep 1
 n=$(grep -c call "$fb/count" 2>/dev/null); n=${n:-0}
 assert_eq 1 "$n" "first hook run starts the refresh once"

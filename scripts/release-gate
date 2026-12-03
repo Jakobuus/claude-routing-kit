@@ -1,0 +1,112 @@
+#!/bin/bash
+# scripts/release-gate [--skip-linux]: bare host suite, Ubuntu 24.04 as a normal user,
+# then privacy with the required ROUTING_KIT_PRIVATE_LIST (default: the maintainer's banned.txt).
+# Uses tests/run's parallel suite, saves logs and prints one GATE verdict. --skip-linux is explicit.
+# Host locale: en_US.UTF-8; Linux: C.UTF-8. This does not stage or publish a release.
+set -eu
+skip_linux=0
+case "${1:-}" in
+  --skip-linux) skip_linux=1; shift;;
+esac
+if [ "$#" -ne 0 ]; then
+  echo 'usage: scripts/release-gate [--skip-linux]' >&2
+  exit 1
+fi
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$ROOT"
+step=source
+commit=unknown
+result=1
+private_tmp=
+source_tmp=
+logs=
+finish() {
+  code=$?
+  trap - EXIT
+  if [ -n "$private_tmp" ]; then rm -rf "$private_tmp"; fi
+  if [ -n "$source_tmp" ]; then rm -rf "$source_tmp"; fi
+  printf 'Logs: %s\n' "${logs:-unavailable}"
+  if [ "$result" -eq 0 ] && [ "$code" -eq 0 ]; then
+    if [ "$skip_linux" -eq 1 ]; then printf 'GATE: GREEN (linux skipped) %s\n' "$commit"; else printf 'GATE: GREEN %s\n' "$commit"; fi
+  else
+    printf 'GATE: RED (%s) %s\n' "$step" "$commit"
+  fi
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+case "$(uname -s)" in
+  Darwin) base=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || base=/tmp
+          base=${base:-/tmp};;
+  *) base=/tmp;;
+esac
+logs=$(mktemp -d "$base/release-gate-logs.XXXXXX")
+private_tmp=$(mktemp -d "$base/release-gate-tmp.XXXXXX")
+commit=$(git rev-parse --verify HEAD) || exit 1
+if ! status=$(git status --porcelain --untracked-files=all); then
+  echo 'cannot inspect source tree' >&2
+  exit 1
+fi
+if [ -n "$status" ]; then
+  echo 'source tree is dirty; commit or remove changes before running the gate' >&2
+  exit 1
+fi
+# The clone lives under the home folder: Docker Desktop shares it with containers by default, the
+# system temp area (/var/folders) it does not (the container would see an empty folder).
+mkdir -p "$HOME/.cache"
+source_tmp=$(mktemp -d "$HOME/.cache/release-gate-src.XXXXXX")
+clone="$source_tmp/source"
+git clone --no-local --no-hardlinks "$ROOT" "$clone" > "$logs/clone.log" 2>&1
+git -C "$clone" checkout --quiet --detach "$commit" >> "$logs/clone.log" 2>&1
+cd "$clone"
+step=host
+if env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 TMPDIR="$private_tmp" RK_TESTS_PRIVATE_TMP=1 \
+    /bin/bash tests/run > "$logs/host.log" 2>&1; then
+  echo 'host: GREEN'
+else
+  echo 'host: RED'
+  exit 1
+fi
+step=linux
+if [ "$skip_linux" -eq 1 ]; then
+  echo 'linux: SKIPPED'
+  echo 'Skipped by --skip-linux' > "$logs/linux.log"
+# Init reaps test grandchildren after signal tests; a shell as PID 1 leaves zombies.
+elif docker run --init --rm --volume "$clone:/source:ro" ubuntu:24.04 /bin/bash -ec '
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y git jq lsof python3 ca-certificates
+  useradd --create-home runner
+  mkdir /work
+  cp -R /source/. /work/
+  chown -R runner:runner /work
+  runuser -u runner -- /bin/bash -ec '\''
+    cd /work
+    tmp=$(mktemp -d /tmp/release-gate-tmp.XXXXXX)
+    cleanup() { rm -rf "$tmp"; }
+    trap cleanup EXIT
+    env -i HOME=/home/runner PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+      LC_ALL=C.UTF-8 LANG=C.UTF-8 TMPDIR="$tmp" RK_TESTS_PRIVATE_TMP=1 \
+      /bin/bash tests/run
+  '\''
+' > "$logs/linux.log" 2>&1; then
+  echo 'linux: GREEN'
+else
+  echo 'linux: RED'
+  exit 1
+fi
+step=privacy
+private_list=${ROUTING_KIT_PRIVATE_LIST:-$HOME/.config/routing-kit-dev/banned.txt}
+if [ ! -f "$private_list" ] || [ ! -r "$private_list" ]; then
+  echo 'Private list missing or unreadable' > "$logs/privacy.log"
+  echo 'privacy: RED'
+  exit 1
+fi
+if ROUTING_KIT_PRIVATE_LIST="$private_list" scripts/privacy-check . > "$logs/privacy.log" 2>&1; then
+  echo 'privacy: GREEN'
+else
+  echo 'privacy: RED'
+  exit 1
+fi
+result=0

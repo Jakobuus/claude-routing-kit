@@ -43,8 +43,9 @@ What needs a look (survey; the same list for the status file, `kit-retained list
   - a folder an earlier version of the kit left in retained/.trash or retained/.verified.
 
 Whenever anything cannot be told (an unreadable note or manifest, a missing record, a failed git call) the
-answer is keep. Git is only ever asked with no hooks and no config but the repo's own; the repo's index,
-working tree and HEAD are never touched. Python 3.9, standard library only.
+answer is keep. hardened_git isolates host configuration and disables configured programs;
+patch checks use a private index. The repo's own index, working tree and HEAD are never touched.
+Filesystem operations use safe_fs; copy recovery uses quarantine. Python 3.9, standard library only.
 """
 import calendar
 import dataclasses
@@ -63,11 +64,13 @@ from typing import Optional
 LIB = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB)
 import retained
+import safe_fs
 import tidy_policy as policy
 import workspace_files
+import hardened_git
 from tidy_policy import RecordFacts, RunCopyFacts, WorkspaceFacts
 
-NOFOLLOW_DIR = retained.NOFOLLOW_DIR
+NOFOLLOW_DIR = safe_fs.NOFOLLOW_DIR
 KIT_SETTLE = os.path.join(os.path.dirname(LIB), 'bin', 'kit-settle')
 STATUS = 'kept-copies.status'
 ASIDE = 'tidy-records'              # in $KIT_HOME/cache: never in runs, where every folder is taken for a run
@@ -267,26 +270,8 @@ def settling(run_fd, entries):
         os.close(fd)
 
 
-# --- git, asked carefully -------------------------------------------------------------------------------
-
-def git(repo, *args, **kwargs):
-    """Run git in REPO with nothing from the host: no system or global config, no hooks, no fsmonitor, no
-    optional locks. Returns the finished process, or None when git could not be run at all."""
-    env = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'GIT_CONFIG_NOSYSTEM': '1',
-           'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_OPTIONAL_LOCKS': '0'}
-    env.update(workspace_files.READ_ONLY_GIT)
-    env.update(kwargs.get('env') or {})
-    try:
-        return subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
-                               *workspace_files.NO_TRANSPORT, '-C', repo] + list(args), cwd='/', env=env,
-                              input=kwargs.get('input'), stdin=None if kwargs.get('input') is not None else subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
 def git_out(repo, *args):
-    done = git(repo, *args)
+    done = hardened_git.inspect(repo, args, timeout=GIT_TIMEOUT)
     if done is None or done.returncode != 0:
         return None
     return done.stdout.decode('utf-8', 'replace').strip()
@@ -308,11 +293,11 @@ def patch_reverses_on(repo, commit, patch):
     except OSError:
         return False
     try:
-        env = {'GIT_INDEX_FILE': os.path.join(scratch, 'index')}
-        read = git(repo, 'read-tree', commit, env=env)
+        index = os.path.join(scratch, 'index')
+        read = hardened_git.stage(repo, index, ['read-tree', commit], timeout=GIT_TIMEOUT)
         if read is None or read.returncode != 0:
             return False
-        done = git(repo, 'apply', '--cached', '--reverse', '--check', '-', env=env, input=patch)
+        done = hardened_git.stage(repo, index, ['apply', '--cached', '--reverse', '--check', '-'], timeout=GIT_TIMEOUT, input=patch)
         return done is not None and done.returncode == 0
     finally:
         try:
@@ -377,7 +362,7 @@ class Merged:
         commit = value.get('commit')
         if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40,64}', commit):
             return False
-        done = git(repo, 'merge-base', '--is-ancestor', commit, 'HEAD')
+        done = hardened_git.inspect(repo, ['merge-base', '--is-ancestor', commit, 'HEAD'], timeout=GIT_TIMEOUT)
         return done is not None and done.returncode == 0
 
 
@@ -406,12 +391,12 @@ def branch_state(repo, ref, commit):
     a ref that is a symbolic ref included (it points at another branch, which is not the kit's to delete)."""
     if not os.path.isdir(repo):
         return 'left', 'its repo is not there'
-    symbolic = git(repo, 'symbolic-ref', '-q', ref)
+    symbolic = hardened_git.inspect(repo, ['symbolic-ref', '-q', ref], timeout=GIT_TIMEOUT)
     if symbolic is None or symbolic.returncode not in (0, 1):
         return 'left', 'it cannot be read'
     if symbolic.returncode == 0:
         return 'left', 'it is a symbolic ref'
-    done = git(repo, 'rev-parse', '--verify', '-q', ref)
+    done = hardened_git.inspect(repo, ['rev-parse', '--verify', '-q', ref], timeout=GIT_TIMEOUT)
     if done is None or done.returncode not in (0, 1):
         return 'left', 'it cannot be read'
     tip = done.stdout.decode('ascii', 'replace').strip()
@@ -434,7 +419,7 @@ def drop_branch(repo, ref, commit):
     state, why = branch_state(repo, ref, commit)
     if state != 'ours':
         return state, why
-    done = git(repo, 'update-ref', '--no-deref', '-d', ref, commit)
+    done = hardened_git.inspect(repo, ['update-ref', '--no-deref', '-d', ref, commit], timeout=GIT_TIMEOUT)
     if done is None or done.returncode != 0:
         return 'left', 'it could not be deleted (it changed meanwhile)'
     return 'dropped', ''
@@ -812,7 +797,7 @@ def take_record(runs_fd, aside_fd, name, run_fd, where):
             'why': 'kit-tidy took this run record out of runs to delete it (the run ended more than 30 days ago)'}
     write_new(aside_fd, entry + '.json', (json.dumps(note, sort_keys=True) + '\n').encode(), 0o600, sync=True)
     try:
-        os.rename(name, entry, src_dir_fd=runs_fd, dst_dir_fd=aside_fd)
+        safe_fs.rename_noreplace(name, entry, runs_fd, aside_fd)
     except OSError:
         forget(aside_fd, entry + '.json')
         raise
@@ -831,9 +816,7 @@ def put_record_back(runs_fd, aside_fd, entry, name):
     """Move a record back into runs under its old name. False when that name is taken or the move fails:
     it then stays where it is, with its note."""
     try:
-        if kind(runs_fd, name) is not None:
-            return False
-        os.rename(entry, name, src_dir_fd=aside_fd, dst_dir_fd=runs_fd)
+        safe_fs.rename_noreplace(entry, name, aside_fd, runs_fd)
     except OSError:
         return False
     forget(aside_fd, entry + '.json')
@@ -911,7 +894,7 @@ class Tidy:
                 if self.dry_run:
                     self.counts['workspaces'] += 1
                     self.counts['bytes'] += size
-                    self.say('would settle %s, %s (deleted only if its work proves to be in the patch)' % (name, retained.megabytes(size)))
+                    self.say('would settle %s, %s (deleted only if its work proves to be in the patch)' % (name, workspace_files.megabytes(size)))
                 else:
                     self.settle(root_fd, root, name, target, size)
             self.orphan_notes(root_fd)
@@ -957,7 +940,7 @@ class Tidy:
             forget(root_fd, name + '.why')
             self.counts['workspaces'] += 1
             self.counts['bytes'] += size
-            self.say('deleted workspace %s, %s: its work is in %s' % (name, retained.megabytes(size), os.path.join(target.record, 'build.patch')))
+            self.say('deleted workspace %s, %s: its work is in %s' % (name, workspace_files.megabytes(size), os.path.join(target.record, 'build.patch')))
         elif state == 'unsaved':
             noted = mark_unsaved(root_fd, name, why)
             self.say('kept workspace %s, it needs a look: %s%s' % (name, why, '' if noted else ' (its note could not be rewritten)'))
@@ -1079,7 +1062,7 @@ class Tidy:
                 return
             for entry in have:
                 if kind(run_fd, entry) == stat.S_IFDIR:
-                    retained.delete_tree(run_fd, entry, True)
+                    safe_fs.delete_disposable(run_fd, entry, True)
                 else:
                     os.unlink(entry, dir_fd=run_fd)
         except OSError as error:
@@ -1132,7 +1115,7 @@ class Tidy:
                 return self.record_stays(name, 'it changed while it was being deleted (%s) and its name is taken; it is in %s' % (reason, where))
             try:
                 write_new(aside_fd, entry + '.deleting', b'', 0o600, sync=True)
-                retained.delete_tree(aside_fd, entry)
+                safe_fs.delete_disposable(aside_fd, entry)
             except OSError as error:
                 return self.record_stays(name, '%s; what is left is in %s, and the next tidy finishes it' % (one_line(error.strerror or error), where))
             forget(aside_fd, entry + '.json', entry + '.deleting')
@@ -1192,7 +1175,7 @@ class Tidy:
             self.say('would finish deleting record %s (a tidy was cut short)' % name)
             return
         try:
-            retained.delete_tree(aside_fd, entry)
+            safe_fs.delete_disposable(aside_fd, entry)
         except OSError as error:
             self.record_stays(name, '%s; what is left is in %s' % (one_line(error.strerror or error), where))
             return
@@ -1215,10 +1198,10 @@ class Tidy:
         count = len(look) + len(extra)
         if self.dry_run:
             for row in look:
-                self.say('needs a look: %s, %s: %s' % (row.path, retained.megabytes(row.size), row.reason))
+                self.say('needs a look: %s, %s: %s' % (row.path, workspace_files.megabytes(row.size), row.reason))
         c = self.counts
         self.say('kit-tidy: %s %d workspaces (%s), %s%d records; %d workspaces need a look (%s)' % (
-            self.would('deleted', 'would settle'), c['workspaces'], retained.megabytes(c['bytes']),
+            self.would('deleted', 'would settle'), c['workspaces'], workspace_files.megabytes(c['bytes']),
             self.would('', 'would delete '), c['records'], count, gigabytes(size)))
         if not self.dry_run:
             try:

@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/gemini-evidence.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktmp)
 export ROUTING_KIT_HOME="$T/home"
@@ -22,7 +23,7 @@ echo '{"response":"done"}'
 STUB
 chmod +x "$T/bin/agy"
 for mode in fifo hardlink nested gitfile repointed fsmonitor; do
- out=$(KIT_AGY_MODE="$mode" KIT_AGY_BIN="$T/bin/agy" "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name "$mode" --brief "$T/brief" --model stub 2>&1)
+ out=$(KIT_AGY_MODE="$mode" KIT_AGY_BIN="$T/bin/agy" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name "$mode" --brief "$T/brief" --model stub 2>&1)
  assert_eq 4 "$?" "$mode refused"
  run=$(find "$T/home/runs" -name manifest.json | while read -r f; do [ "$(jq -r .name "$f")" != "$mode" ] || dirname "$f"; done)
  assert_eq true "$([ -f "$run/wt/changed" ] && echo true)" "$mode copy retained"
@@ -49,7 +50,7 @@ echo unsaved-work > changed
 kill -KILL "$PPID"
 STUB
 chmod +x "$T/bin/agy-kill"
-( KIT_AGY_TIMEOUT_GRACE=0 KIT_AGY_BIN="$T/bin/agy-kill" exec "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name killed --brief "$T/brief" --model stub --timeout 3 >/dev/null 2>&1 ) &
+( KIT_AGY_TIMEOUT_GRACE=0 KIT_AGY_BIN="$T/bin/agy-kill" exec "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name killed --brief "$T/brief" --model stub --timeout 3 >/dev/null 2>&1 ) &
 wrapper=$!
 wait "$wrapper" 2>/dev/null
 run=$(find "$T/home/runs" -mindepth 1 -maxdepth 1 -type d -name '*-killed-*' | head -1)
@@ -60,7 +61,7 @@ assert_eq "" "$(find "$run" -maxdepth 1 -name wt)" "stale cleanup clears the run
 assert_eq unsaved-work "$(cat "$T/home/retained/$(basename "$run")/changed" 2>/dev/null)" "stale cleanup retains the killed build's copy"
 assert_contains "$(cat "$T/home/retained/$(basename "$run").why" 2>/dev/null)" "from=$run/wt" "retained copy says where it came from"
 # A finished Gemini build whose work is all in build.patch has its copy deleted.
-out=$(KIT_AGY_MODE=plain KIT_AGY_BIN="$T/bin/agy" "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name finished --brief "$T/brief" --model stub 2>&1)
+out=$(KIT_AGY_MODE=plain KIT_AGY_BIN="$T/bin/agy" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name finished --brief "$T/brief" --model stub 2>&1)
 assert_eq 0 "$?" "plain build succeeds"
 run=$(find "$T/home/runs" -mindepth 1 -maxdepth 1 -type d -name '*-finished-*' | head -1)
 assert_eq "" "$(ls -A "$T/home/retained/$(basename "$run")" 2>/dev/null)" "finished Gemini build's copy is not retained"
@@ -76,7 +77,7 @@ rm -f ../agent-started
 echo '{"response":"done"}'
 STUB
 chmod +x "$T/bin/agy-forge"
-KIT_AGY_BIN="$T/bin/agy-forge" "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name forged --brief "$T/brief" --model stub >/dev/null 2>&1
+KIT_AGY_BIN="$T/bin/agy-forge" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name forged --brief "$T/brief" --model stub >/dev/null 2>&1
 assert_eq 0 "$?" "forged marks: build succeeds"
 run=$(find "$T/home/runs" -mindepth 1 -maxdepth 1 -type d -name '*-forged-*' | head -1)
 assert_eq unique-work "$(cat "$run/leftovers/artifact.json" 2>/dev/null)" "forged marks do not get a Gemini build's copy deleted before its ignored file is saved in the record"

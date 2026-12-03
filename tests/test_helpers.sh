@@ -924,7 +924,7 @@ assert_eq ".gitignore new.txt " "$(patch_names)" "... with the folders left out 
 new_run pk-nocopy; hf=$(host_file)
 mkdir -p "$PR_RUN/wt/node_modules/p" "$PR_RUN/wt/src/.venv" "$PR_RUN/wt/src/real"; echo js > "$PR_RUN/wt/node_modules/p/i.js"; echo v > "$PR_RUN/wt/src/.venv/cfg"; echo r > "$PR_RUN/wt/src/real/r.txt"
 listing=$(mktmp)/listing
-run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" LISTING="$listing" bash -c '. "$1"; eval "real_$(declare -f run_preflight_wt)"; run_preflight_wt() { (cd "$1" && find . -path ./.git -prune -o -print | sort) > "$LISTING"; real_run_preflight_wt "$@"; }; run_build_patch_fresh "$2" "$3" "$4"' _ "$EXPORT_SH" "$PR_RUN/wt" "$PR_SRC" "$PR_BASE" >/dev/null 2>&1
+run_with_timeout 120 env ROUTING_KIT_HOME="$PR_HOME" LISTING="$listing" bash -c '. "$1"; eval "real_$(declare -f _run_preflight_skipping)"; _run_preflight_skipping() { (cd "$1" && find . -path ./.git -prune -o -print | sort) > "$LISTING"; real__run_preflight_skipping "$@"; }; run_build_patch_fresh "$2" "$3" "$4"' _ "$EXPORT_SH" "$PR_RUN/wt" "$PR_SRC" "$PR_BASE" >/dev/null 2>&1
 assert_contains "$(cat "$listing")" "./src/real/r.txt" "the scratch tree has the build's files"
 case "$(cat "$listing")" in *node_modules*|*.venv*) fail "the scratch tree holds a skipped folder ($(grep -c . "$listing") entries)" ;; *) pass ;; esac
 

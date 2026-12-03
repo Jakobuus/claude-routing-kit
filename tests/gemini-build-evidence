@@ -1,0 +1,11 @@
+#!/bin/bash
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+builder="$root/plugins/routing-kit/bin/kit-gemini-build"
+if [ "${1:-}" = --builder ]; then builder=$2; shift 2; fi
+evidence=$(mktemp -d "$RK_GEMINI_EVIDENCE/build.XXXXXX") || exit 1
+printf '%s\n' "$@" > "$evidence/args"
+printf '%s\n' "${ROUTING_KIT_HOME:-}" > "$evidence/home"
+# exec preserves the builder PID (kill and caffeinate tests depend on it).
+exec > >(/usr/bin/tee "$evidence/stdout-stderr")
+exec 2>&1
+exec "$builder" "$@"

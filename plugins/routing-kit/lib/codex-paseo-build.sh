@@ -4,9 +4,9 @@
 # archived until build.patch is saved and checked against BASE (an empty patch is the explicit
 # "no changes" result), and the ownership checks run first. The exported tree is never deleted
 # once the agent has been started in it, unless its work is saved: when the run is finished the tree
-# is deleted if build.patch is checked, nothing is outside the patch and no other agent is open in
-# it, and moved, whole, to $KIT_HOME/retained otherwise (lib/export.sh), before anything is
-# archived. A run that cannot pass the checks stays "pending" with its tree untouched.
+# is deleted only by kit-settle (process check, patch proof, leftovers saved, seals; an attached
+# agent gets a check without deletion; unknown keeps), and moved, whole, to $KIT_HOME/retained
+# otherwise (lib/export.sh), before anything is archived. A run that cannot pass the checks stays "pending" with its tree untouched.
 #
 # Lifecycle variables (the sweep sets them per manifest in a subshell):
 #   run_dir BASE paseo_repo paseo_agent  the run; paseo_workspace is the id recorded at the start

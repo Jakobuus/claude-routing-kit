@@ -3,7 +3,11 @@
 # bash 3.2 compatible: no mapfile, no ${x,,}, no associative arrays.
 #
 # Sourced by callers, not run directly. Depends on kit-common (kit_require_supported,
-# kit_die, kit_realpath, KIT_HOME).
+# kit_die, kit_realpath, KIT_HOME). Source files arrive only through git. workspace_copy clones
+# kit-owned pristine git and staging files when possible, with ordinary-copy fallback.
+# run_cleanup_checked delegates proof, current-user process checks and deletion to kit-settle;
+# builders do not run another process check. Unknown keeps. Settle supplies one identity-bound
+# skip list to staging, leftover discovery, seals and deletion. See docs/ARCHITECTURE.md.
 
 EXPORT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # Set to 1 by run_agent_started, in this process. It only ever goes from 0 to 1: sourcing this
@@ -15,51 +19,33 @@ EXPORT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # subshell (see run_export), so a kit_die in here only ends that subshell.
 _run_export_copy() {
   local repo="$1" wt="$2" r run_dir
-  # --no-local: no object-hardlink sharing with the source .git. --template=
-  # (empty): no host clone template (hooks, excludes) copied in.
-  # kit_git: no host gitconfig, no hooks, no fsmonitor -- so a clone whose
-  # source repo somehow set a smudge/clean filter can't run one during the
-  # clone itself either.
-  if ! kit_git clone --template= --depth 1 --single-branch --no-local "file://$repo" "$wt" >/dev/null 2>&1; then
+  # hardened_git owns clone isolation, templates and transport.
+  if ! kit_git clone --depth 1 --single-branch "$repo" "$wt" >/dev/null 2>&1; then
     kit_die 2 "clone failed for $repo"
   fi
 
-  # Strip every remote so nothing in wt links back to the source .git: its
-  # config, remote URLs, stashes and reflogs stay out (advisers 28/09).
+  # Remove remotes: the copy must not link back to the source .git.
   for r in $(kit_git -C "$wt" remote); do
     kit_git -C "$wt" remote remove "$r" >/dev/null 2>&1 \
       || kit_die 2 "could not remove remote $r from the copy"
   done
 
-  # `git remote remove` only clears the remote's config section and refs; it
-  # leaves the reflogs behind, and a fresh clone's reflog always has a
-  # "clone: from <source-url>" line -- worse, git stamps that line with the
-  # *local machine's* committer identity (name + email from git config), not
-  # anything from the source repo, so this can leak real identity as well as
-  # a path. Drop every reflog outright (fine for a scratch export tree) and
-  # remove FETCH_HEAD too, since some git versions write it during clone.
+  # Remote removal leaves reflogs: they expose the source path and the host's committer identity.
+  # Drop all reflogs and FETCH_HEAD from this disposable export.
   rm -rf "$wt/.git/logs"
   rm -f "$wt/.git/FETCH_HEAD"
 
-  # Belt and suspenders: some git versions leave packed remote-tracking refs
-  # behind even after `remote remove`. Strip any such lines from packed-refs
-  # if present (the ref names themselves never contain the source URL, but
-  # nothing here should still be pointing at a "remotes/" namespace either).
+  # Some git versions leave remote-tracking packed refs after remote removal; strip those too.
   if [ -f "$wt/.git/packed-refs" ]; then
     grep -v 'refs/remotes/' "$wt/.git/packed-refs" > "$wt/.git/packed-refs.tmp" 2>/dev/null
     mv "$wt/.git/packed-refs.tmp" "$wt/.git/packed-refs" \
       || kit_die 2 "could not rewrite packed-refs in the copy"
   fi
 
-  # A pristine copy of the scrubbed .git, kept outside wt. Codex and Gemini
-  # run without a sandbox and can write outside wt. Every git step after the
-  # build runs against THIS copy with
-  # --git-dir/--work-tree (see run_build_patch) and never reads wt/.git, which
-  # the build could have rewritten: config, index, objects, hooks, anything.
-  # A real copy (cp -R), no hardlinks shared with wt/.git. Also record wt's
-  # size, for the growth cap in run_preflight_wt.
+  # Save an independent .git outside WT: later staging uses its explicit --git-dir/--work-tree,
+  # since the agent can rewrite WT/.git. No hardlinks. Record WT's size for the growth cap.
   run_dir="$(dirname "$wt")"
-  /bin/cp -R "$wt/.git" "$run_dir/git.pristine" \
+  kit_python3 "$EXPORT_LIB_DIR/workspace_copy.py" tree "$wt/.git" "$run_dir/git.pristine" \
     || kit_die 2 "could not save a pristine copy of the git directory"
   du -sk "$wt" 2>/dev/null | cut -f1 > "$run_dir/wt-size.kb"
   [ -s "$run_dir/wt-size.kb" ] || kit_die 2 "could not measure the copy"
@@ -119,8 +105,8 @@ run_export() {
   # The copy runs in a subshell so any failure inside it -- including a
   # kit_die, which exits -- comes back here as a plain status. The caller
   # never learns run_dir when run_export fails, so this is the only place that
-  # can remove the half-made dir (a failed clone, a failed remote removal, a
-  # throwaway-HOME failure in kit_git). run_cleanup carries the guard and
+  # can remove the half-made dir (a failed clone or remote removal, for example).
+  # run_cleanup carries the guard and
   # ROUTING_KIT_KEEP_RUNS; rmdir then only removes the dir if it is empty.
   ( _run_export_copy "$repo" "$wt" )
   r=$?
@@ -141,7 +127,8 @@ run_export() {
 # run_agent_started RUN_DIR — call it right before an agent is started in RUN_DIR/wt, in the
 # builder's own shell (not a subshell), and do not start the agent if it fails. It is one-way:
 # it sets a flag in this process, which no agent can reach, and creates RUN_DIR/agent-started,
-# which the kit never removes. From then on nothing deletes that copy (see run_cleanup_own).
+# which the kit never removes. From then on only a successful settle may delete that copy
+# automatically (see run_cleanup_own).
 run_agent_started() {
   local run_dir="${1:-}"
   [ -n "$run_dir" ] && [ -d "$run_dir" ] || return 1
@@ -385,27 +372,11 @@ _run_add_all() {
   [ "$rc" -eq 1 ] && _run_ignore_only "$err"
 }
 
-# run_build_patch WT — stages everything the build changed and writes the
-# complete diff to <run dir>/build.patch (the run dir is WT's parent; the
-# worktree itself is deleted when the run ends, so that file is the result).
-# Prints nothing on success; returns 4 with a message on any failure, and a
-# failed run leaves no build.patch behind. A failed local git step is a
-# provider-run failure even when the model exited 0.
-#
-# git runs against the pristine copy of .git that run_export saved outside WT,
-# never against WT/.git: the build could have rewritten that (a filter or
-# fsmonitor in its config, a crafted index, ...). It must be the FLAGS
-# --git-dir/--work-tree: kit_git runs git under `env -i`, which drops
-# GIT_DIR/GIT_WORK_TREE, and git would quietly fall back to WT/.git. Staging
-# happens in the pristine index, then `diff --cached` reads only that index
-# against HEAD, so the worktree is not read a second time. --binary keeps
-# changed or new binary files (git apply restores them byte for byte).
-# --attr-source=HEAD on both git calls when git has it (2.40+): gitattributes
-# come from the pristine HEAD tree only, never from the worktree, so neither the
-# build's own .gitattributes nor a symlinked dir (git follows a parent symlink
-# when it looks up the attributes of a deleted file) can change how the patch
-# is made. On an older git the preflight refuses dir symlinks instead, and a
-# build's own .gitattributes may affect the patch's formatting (accepted).
+# run_build_patch WT: stage into <run dir>/build.patch. A git failure returns 4 and removes the patch,
+# even when the provider succeeded. The record outlives its disposable worktree.
+# Stage against the saved pristine .git using explicit --git-dir/--work-tree (the policy strips
+# inherited GIT_*). The binary diff reads that index once. On git 2.40+ attributes come from
+# pristine HEAD; older git refuses directory symlinks in preflight instead.
 # Skipped folders (see _run_load_skip) are never staged (see _run_add_all).
 run_build_patch() {
   local worktree="$1" run_dir patch pristine attr old_git expected head gitcmd=() _run_skip=()
@@ -454,26 +425,18 @@ run_build_patch() {
   return 0
 }
 
-# Gemini creates its staging repository only after agy and its process group
-# have exited. Nothing from the agent's .git or the old git.pristine is used.
-# run_build_patch_fresh WT SOURCE BASE [OUT [RECORD [GITLINKS]]] — RECORD is the run dir (it holds
-# wt-size.kb, the size at export that growth is measured from) and defaults to WT's parent; OUT defaults to
-# RECORD/build.patch. kit-settle passes both: it stages a copy a second time, wherever the copy now is,
-# into a file of its own, and compares. The repo's own files (for the skipped folders) are those of BASE in
-# the fresh clone made here.
-# GITLINKS (kit-settle passes it): the patch is made with submodules ignored, so a submodule entry
-# (gitlink) that was removed, added or changed is in no patch. With GITLINKS the staging looks for one,
-# writes the first such path into that file and fails: the copy then holds something its patch does not
-# (review 3, finding 7). Without it a build's patch is made as before.
+# Stage a fresh clone after the agent exits, ignoring its .git and the old pristine copy.
+# run_build_patch_fresh WT SOURCE BASE [OUT [RECORD [GITLINKS [SKIPPED_FILE]]]]
+# Defaults: RECORD=WT's parent, OUT=RECORD/build.patch. Settle stages again and compares bytes.
+# GITLINKS receives the first changed submodule path and fails: patches exclude submodule entries.
 run_build_patch_fresh() {
-  local worktree="$1" source="$2" base="$3" patch record gitlinks="${6:-}"
+  local worktree="$1" source="$2" base="$3" patch record gitlinks="${6:-}" skipped_file="${7:-}"
   record="${5:-$(dirname "$worktree")}"
   patch="${4:-$record/build.patch}"
   rm -f "$patch"
   [ -z "$gitlinks" ] || rm -f "$gitlinks"
   if (
-    local attr old_git drivers key hit rc
-    drivers=()
+    local attr old_git hit rc
     mkdir -p "$KIT_HOME/scratch" || exit 4
     # scratch is deliberately not local: when this subshell exits, bash has already left the function's
     # scope, so a local would be unset (unbound under set -u) when the EXIT trap runs, and the staging
@@ -484,28 +447,14 @@ run_build_patch_fresh() {
     scratch=$(mktemp -d "$KIT_HOME/scratch/kit-build-git.XXXXXX") || exit 4
     printf '%s\n' "$$" > "$scratch/owner.pid"
     chmod 700 "$scratch" || exit 4
-    mkdir "$scratch/home" || exit 4
-    # The index, home, configuration and object store are all new. The clone
-    # has no checkout, so source attributes and filters cannot run here.
     staging_git() {
-      env -i PATH=/usr/bin:/bin HOME="$scratch/home" \
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 \
-        GIT_NO_REPLACE_OBJECTS=1 GIT_INDEX_FILE="$scratch/index" \
-        git ${drivers[@]+"${drivers[@]}"} -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-          -c core.attributesFile=/dev/null "$@"
+      kit_git --kit-index "$scratch/index" "$@"
     }
-    staging_git clone --template= --depth 1 --single-branch --no-local --no-checkout --no-hardlinks \
-      "file://$source" "$scratch/git" >/dev/null 2>&1 || exit 4
-    # The clone holds only the branch tip. If the source moved on since BASE (a commit during the
-    # build), fetch BASE itself by id.
+    kit_git clone --depth 1 --single-branch --no-checkout --no-hardlinks "$source" "$scratch/git" >/dev/null 2>&1 || exit 4
     staging_git -C "$scratch/git" cat-file -e "$base^{commit}" 2>/dev/null \
-      || staging_git -C "$scratch/git" fetch --quiet --depth 1 --no-tags "file://$source" "$base" >/dev/null 2>&1 \
+      || kit_git -C "$scratch/git" fetch --depth=1 "$source" "$base" >/dev/null 2>&1 \
       || exit 4
     staging_git -C "$scratch/git" cat-file -e "$base^{commit}" || exit 4
-    while IFS= read -r key; do
-      [ -n "$key" ] && drivers=(${drivers[@]+"${drivers[@]}"} -c "$key=")
-    done < <(staging_git -C "$scratch/git" config --local --name-only \
-      --get-regexp '^(filter|diff|merge)\.' 2>/dev/null)
     rm -f "$scratch/git/.git/info/attributes" || exit 4
     [ ! -e "$scratch/git/.git/info/attributes" ] || exit 4
     attr=()
@@ -516,11 +465,17 @@ run_build_patch_fresh() {
     fi
     # The skipped folders (see _run_load_skip) are not copied: nothing of them is checked, charged or
     # staged. An empty list (the base commit could not be listed) skips nothing.
-    kit_python3 "$EXPORT_LIB_DIR/workspace_files.py" regen-dirs "$worktree" "$scratch/git" "$base" \
-      > "$scratch/skip" 2>/dev/null || : > "$scratch/skip"
-    kit_python3 - "$worktree" "$scratch/wt" "$scratch/skip" "$record" <<'SNAPSHOT'
+    if [ -n "$skipped_file" ]; then
+      cp "$skipped_file" "$scratch/skip" || exit 4
+    else
+      kit_python3 "$EXPORT_LIB_DIR/workspace_files.py" regen-dirs "$worktree" "$scratch/git" "$base" \
+        > "$scratch/skip" 2>/dev/null || : > "$scratch/skip"
+    fi
+    kit_python3 - "$worktree" "$scratch/wt" "$scratch/skip" "$record" "$EXPORT_LIB_DIR" <<'SNAPSHOT'
 import os, stat, sys
-source, dest, skip_file, record = sys.argv[1:]
+source, dest, skip_file, record, lib = sys.argv[1:]
+sys.path.insert(0, lib)
+from workspace_copy import copy_file
 with open(skip_file, 'rb') as listed:
     skipped = set(os.fsdecode(p) for p in listed.read().split(b'\0') if p)
 maximum = os.environ.get('ROUTING_KIT_MAX_GROWTH_MB', '2048')
@@ -573,15 +528,15 @@ def copy_tree(fd, dst, root=False, prefix=''):
                     if actual.st_nlink != 1:
                         raise ValueError('a file with more than one hard link (%s)' % name)
                     charge(actual.st_size)
-                    remaining = actual.st_size
-                    with open(target, 'wb') as writer:
-                        while remaining:
-                            data = reader.read(min(remaining, 1024 * 1024))
-                            if not data:
-                                break
-                            writer.write(data)
-                            remaining -= len(data)
-                        os.fchmod(writer.fileno(), stat.S_IMODE(actual.st_mode))
+                    destination = os.open(dst, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        copy_file(reader.fileno(), destination, name, max_bytes=actual.st_size)
+                        copied = os.stat(name, dir_fd=destination, follow_symlinks=False)
+                        if copied.st_size > actual.st_size:
+                            raise ValueError('a file grew past its checked size (%s)' % name)
+                        charge(copied.st_size - actual.st_size)
+                    finally:
+                        os.close(destination)
 try:
     fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -595,7 +550,9 @@ SNAPSHOT
     [ "$?" -eq 0 ] || exit 4
     cp "$record/wt-size.kb" "$scratch/wt-size.kb" || exit 4
     worktree="$scratch/wt"
-    run_preflight_wt "$worktree" "$old_git" || exit 4
+    local _run_skip=() rel
+    while IFS= read -r -d '' rel; do _run_skip+=("$rel"); done < "$scratch/skip"
+    _run_preflight_skipping "$worktree" "$old_git" || exit 4
     staging_git -C "$scratch/git" read-tree "$base" || exit 4
     staging_git ${attr[@]+"${attr[@]}"} --git-dir="$scratch/git/.git" \
       --work-tree="$worktree" -c submodule.recurse=false -c core.precomposeunicode=false add -A >/dev/null 2>&1 || exit 4
@@ -667,7 +624,8 @@ _run_settle() {
 # process has its working directory or an open file inside RUN_DIR/wt, or when that cannot be found out
 # (no lsof, or lsof reported a problem). Prints nothing and returns 1 when none has. A direct builder only
 # killed the process group of the agent it started; a child that left it may still be writing. The look
-# itself is settle's (lib/settle.py busy), which also makes it before it takes a copy aside.
+# itself is in_use.below through settle's busy command, for this user's processes only.
+# Kept for callers that need a query; builders let settle do its own checks.
 run_copy_busy() {
   local wt out
   wt="$(kit_realpath "${1:-}/wt")"

@@ -268,42 +268,56 @@ kit_key() {
   echo "$out"
 }
 
-# kit_git ARGS... — git with host config, hooks AND the caller's environment
-# isolated: no system or global gitconfig, no hooks, no fsmonitor, and no
-# inherited environment at all beyond a minimal PATH and a throwaway HOME.
-# Used for every git call this kit makes against a jailed working tree or a
-# repo it clones, so a `.git/config` or `.gitattributes` a jailed build
-# could write (core.fsmonitor, a clean/smudge filter, a diff textconv)
-# never gets to execute anything outside the jail when the kit itself later
-# runs `git status`/`add`/`diff` on that tree.
-#
-# `env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git ...` (the prior
-# form) only ever set two variables on top of the caller's full inherited
-# environment -- it never cleared anything. Any `GIT_CONFIG_COUNT` /
-# `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` / `GIT_CONFIG_PARAMETERS`
-# already in the environment (e.g. a smudge/clean filter set that way,
-# confirmed to survive clone and the post-run add/diff) still reached git
-# untouched, and so did `GIT_DIR` / `GIT_WORK_TREE` / `GIT_EXEC_PATH` /
-# `GIT_ATTR_SOURCE`. `env -i` with only what git needs closes all of those
-# at once. HOME is a throwaway per-call directory (never the real $HOME,
-# never a jailed run's $run_home) so git has nowhere to find a stray
-# ~/.gitconfig either, even though GIT_CONFIG_GLOBAL=/dev/null already
-# covers that path specifically. Removed again once this one git command
-# returns -- a prior form cached one such directory for the whole process
-# (created once, reused, never removed), which meant every process that
-# ever called kit_git (every test run, every locked-build run) left one
-# more kit-git-home.* directory under $TMPDIR behind forever.
-# HOME is now a path that cannot exist and that the user cannot create (/var/empty is root-owned
-# on macOS; /var is not user-writable on Linux): git finds no ~/.gitconfig, nothing is created,
-# so nothing can be left behind when a caller is killed mid-call (a per-call mktemp HOME leaked then).
-KIT_GIT_HOME=/var/empty/kit-git-home-none
+# Normal repositories use bash: measured per-call Python startup exceeded one second per build.
+# kit_git reads OPTIONS, ENV and DEFER from hardened_git.py, never a second policy list.
+# Config groups that can name programs/includes defer to Python, as do clone/fetch, init and capability
+# checks. Deferred --kit-index calls use stage; ordinary private-index calls can use the bash fast path.
+# No blanket git deadline: settle bounds its own copy-.git questions; callers can choose other limits.
+KIT_HARDENED_GIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd -P)/hardened_git.py"
+KIT_GIT_OPTIONS=() KIT_GIT_ENV=() KIT_GIT_DEFER=()
+while IFS= read -r _kit_line; do
+  case "$_kit_line" in
+    'OPTIONS = "'*'".split()') _kit_line=${_kit_line#*\"}; IFS=' ' read -r -a KIT_GIT_OPTIONS <<< "${_kit_line%\"*}" ;;
+    'ENV = "'*'".split()') _kit_line=${_kit_line#*\"}; IFS=' ' read -r -a KIT_GIT_ENV <<< "${_kit_line%\"*}" ;;
+    'DEFER = "'*'".split()') _kit_line=${_kit_line#*\"}; IFS=' ' read -r -a KIT_GIT_DEFER <<< "${_kit_line%\"*}" ;;
+  esac
+done < "$KIT_HARDENED_GIT"
+
+_kit_git_run() (
+  local private=()
+  [ -z "$index" ] || private=("GIT_INDEX_FILE=$index")
+  # No blanket limit: clone, fetch and staging can legitimately take minutes.
+  exec env -i "${KIT_GIT_ENV[@]}" ${private[@]+"${private[@]}"} git "$@"
+)
+
 kit_git() {
-  env -i \
-    PATH=/usr/bin:/bin \
-    HOME="$KIT_GIT_HOME" \
-    GIT_CONFIG_NOSYSTEM=1 \
-    GIT_CONFIG_GLOBAL=/dev/null \
-    git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+  local index='' prefix=() original=() cfg group
+  [ -n "${KIT_GIT_OPTIONS[0]:-}" ] && [ -n "${KIT_GIT_ENV[0]:-}" ] && [ -n "${KIT_GIT_DEFER[0]:-}" ] || return 4
+  if [ "${1:-}" = --kit-index ]; then index=$2; shift 2; case "$index" in /*) ;; *) index="$PWD/$index" ;; esac; fi
+  original=("$@")
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C|-c|--git-dir|--work-tree) [ "$#" -ge 2 ] || return 4; prefix+=("$1" "$2"); shift 2 ;;
+      --version|--help) break ;;
+      -*) prefix+=("$1"); shift ;;
+      *) break ;;
+    esac
+  done
+  case "${1:-} ${2:-}" in clone\ *|fetch\ *|init\ *|'add -h') cfg=defer ;; *)
+    cfg=$(_kit_git_run ${prefix[@]+"${prefix[@]}"} "${KIT_GIT_OPTIONS[@]}" config --local --list --no-includes --name-only) || return 4
+    for group in "${KIT_GIT_DEFER[@]}"; do
+      case "$cfg ${original[*]}" in *"-c $group."*|*"-c$group."*|"$group."*|*$'\n'"$group."*) cfg=defer; break ;; esac
+    done ;;
+  esac
+  if [ "$cfg" = defer ]; then
+    if [ -n "$index" ]; then
+      "$KIT_PYTHON3_BIN" -I -B "$KIT_HARDENED_GIT" stage "$index" "${original[@]}"
+    else
+      "$KIT_PYTHON3_BIN" -I -B "$KIT_HARDENED_GIT" inspect "${original[@]}"
+    fi
+  else
+    _kit_git_run ${prefix[@]+"${prefix[@]}"} "${KIT_GIT_OPTIONS[@]}" "$@"
+  fi
 }
 
 # kit_shell_quote WORD — WORD as one shell word. Plain words stay as they are;

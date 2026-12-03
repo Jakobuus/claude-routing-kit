@@ -47,7 +47,8 @@ leftovers (review 2, finding 9).
       A copy that is saved again (a settle that was cut short after its save) takes its own place again;
       a place that holds another copy's save, or anything this did not write whole, is never written to,
       replaced or removed. Saves into one record run one at a time (a lock on the record folder).
-      The save is built in a private folder and put in place only when complete: a listing alone proves
+      The save is built in a private folder; files, bundle, listing and folders are fsynced before
+      success, including the record folder after publication. A listing alone proves
       nothing (review 2, finding 7), and a file that changes while it is copied makes the save fail (exit
       2). Nothing to save writes nothing. Exit 0 when the save finished: the copy may only be deleted
       after exit 0. It prints `saved N files, 0 skipped` on stdout.
@@ -63,7 +64,10 @@ folder is looked at in full.
 
 Exit 2, with a message on stderr, when the base commit's files cannot be listed or a command is misused:
 a caller that gets 2 from regen-dirs must skip nothing. Links are never followed, and a link named like a
-regenerable folder is not a folder. Python 3.9, standard library only.
+regenerable folder is not a folder. During settle, the one identity-bound skip map from judge is
+shared with staging, leftover discovery, seals and deletion; changing its contents does not change
+its identity. This module saves files; only settle authorizes automatic copy deletion.
+Python 3.9, standard library only.
 """
 import sys
 sys.dont_write_bytecode = True   # before the kit's own modules are loaded: nothing is written beside them
@@ -72,12 +76,12 @@ import fcntl
 import os
 import re
 import stat
-import subprocess
 import time
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import retained
+import hardened_git
+import safe_fs
 import tidy_policy
 
 REGEN_DIRS = ('__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nox', '.hypothesis',
@@ -86,6 +90,10 @@ REGEN_DIRS = ('__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.to
 REGEN_DIR_SUFFIXES = ('.egg-info',)
 REGEN_FILES = ('.DS_Store', '.coverage')
 REGEN_FILE_SUFFIXES = ('.pyc', '.pyo')
+
+
+def megabytes(size):
+    return '%.1f MB' % (size / 1e6)
 
 
 class Unavailable(Exception):
@@ -98,7 +106,7 @@ class Unsavable(Exception):
 
     def __init__(self, count, size, first, why):
         Exception.__init__(self, '%d leftover files could not be saved (%s; first: %s): %s' % (
-            count, retained.megabytes(size), ' '.join(first.split()) or first, why))
+            count, megabytes(size), ' '.join(first.split()) or first, why))
 
 
 def is_regen_dir(name):
@@ -109,39 +117,12 @@ def is_regen_file(name):
     return name in REGEN_FILES or name.endswith(REGEN_FILE_SUFFIXES)
 
 
-# Copied from settle.py: importing it here would cycle through its workspace_files import.
-# Missing objects must stay unavailable, never fetched using a command from repo config.
-NO_TRANSPORT = ['-c', 'protocol.allow=never'] + [arg for name in ('ext', 'fd', 'file', 'ftp', 'ftps', 'git', 'http', 'https', 'ssh')
-                                                 for arg in ('-c', 'protocol.%s.allow=never' % name)]
-READ_ONLY_GIT = {'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1', 'GIT_TERMINAL_PROMPT': '0'}
-
-
-def git_command(args, env=None):
-    """(argv, environment) for git with nothing from the host, as kit_git runs it: no system or global
-    config, no hooks, no fsmonitor, no inherited environment."""
-    safe = {'PATH': '/usr/bin:/bin', 'HOME': '/var/empty/kit-git-home-none', 'GIT_CONFIG_NOSYSTEM': '1',
-            'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_OPTIONAL_LOCKS': '0'}
-    safe.update(READ_ONLY_GIT)
-    safe.update(env or {})
-    return ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] + NO_TRANSPORT + list(args), safe
-
-
-def safe_git(args, env=None):
-    """Run git_command and wait: the finished process, or None when git could not be run."""
-    argv, safe = git_command(args, env)
-    try:
-        return subprocess.run(argv, cwd='/', env=safe, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
-
-
 def base_paths(repo, rev):
     """Every path the commit REV of REPO holds (files, links, submodule entries), as git lists them. This
     is what the copy held before any agent touched it. Raises Unavailable when git cannot say."""
     if not repo or not rev or rev.startswith('-'):
         raise Unavailable('no repo or base commit to list the exported files from')
-    done = safe_git(['-C', repo, 'ls-tree', '-r', '-z', '--name-only', rev + '^{commit}'])
+    done = hardened_git.inspect(repo, ['ls-tree', '-r', '-z', '--name-only', rev + '^{commit}'])
     if done is None or done.returncode != 0:
         raise Unavailable('the files of the base commit could not be listed (%s in %s)' % (rev, repo))
     return frozenset(os.fsdecode(p) for p in done.stdout.split(b'\0') if p)
@@ -262,7 +243,7 @@ def _named(fields):
     return named
 
 
-def _leftover_entries(copy, exported, named):
+def _leftover_entries(copy, exported, named, skipped=None):
     """The files of the copy that the patch cannot hold, as relative paths: neither in the base commit
     nor named by the patch, regenerable ones apart. A folder that cannot be read raises Unsavable: what
     is in it cannot be told, and a save that left it out would not be a save."""
@@ -285,7 +266,7 @@ def _leftover_entries(copy, exported, named):
             rel = d if here == '.' else here + '/' + d
             if os.path.islink(os.path.join(top, d)):
                 walk.append(d)  # a link is not walked (os.walk does not follow it) but it is an entry below
-            elif is_regen_dir(d) and _same(rel) not in holding:
+            elif (rel in skipped if skipped is not None else is_regen_dir(d) and _same(rel) not in holding):
                 continue  # nothing tracked inside: not walked at all
             else:
                 walk.append(d)
@@ -302,7 +283,7 @@ def _leftover_entries(copy, exported, named):
 
 # --- leftovers ------------------------------------------------------------------------------------------
 
-NOFOLLOW_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+NOFOLLOW_DIR = safe_fs.NOFOLLOW_DIR
 LEFTOVERS, LISTING_SUFFIX, BUNDLE_SUFFIX = 'leftovers', '.txt', '-commits.bundle'
 BUILDING = '.leftovers.new.'       # a save being made: a folder, and a bundle beside it
 PLACES = 10000                     # leftovers, leftovers-2 ... : more than a run ever has copies
@@ -311,13 +292,13 @@ LOCK_WAIT = 120                    # seconds a save waits for another save into 
 
 
 def _patch_names(record):
-    """The paths build.patch names, asked of git with nothing from the host (safe_git)."""
+    """The paths build.patch names, asked through hardened_git.inspect with host configuration isolated."""
     patch = os.path.join(record, 'build.patch')
     if os.path.islink(patch) or not os.path.isfile(patch):
         raise Unavailable('no build.patch saved')
     if os.path.getsize(patch) == 0:
         return set()
-    done = safe_git(['apply', '--numstat', '-z', patch])
+    done = hardened_git.inspect(None, ['apply', '--numstat', '-z', patch])
     if done is None or done.returncode != 0:
         raise Unavailable('could not read build.patch')
     return _named(done.stdout.split(b'\0'))
@@ -425,6 +406,8 @@ def _copy_one(copy_fd, root_fd, rel, kind, size):
                     if copied != size or (last.st_size, last.st_mtime_ns) != (first.st_size, first.st_mtime_ns):
                         raise changed
                     os.fchmod(writer.fileno(), stat.S_IMODE(first.st_mode))
+                    writer.flush()
+                    os.fsync(writer.fileno())
         finally:
             os.close(dst_parent)
     finally:
@@ -439,6 +422,8 @@ def _write_new(dir_fd, name, data):
     try:
         with os.fdopen(fd, 'wb') as out:
             out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
         os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except OSError:
         try:
@@ -458,12 +443,11 @@ def _lstat(name, dir_fd):
 def _remove(dir_fd, name):
     """Remove NAME in DIR_FD whatever it is: a folder with all in it, or the one entry. Links are not followed."""
     st = _lstat(name, dir_fd)
-    if st is None:
-        return
-    if stat.S_ISDIR(st.st_mode):
-        retained.delete_tree(dir_fd, name, True)
-    else:
-        os.unlink(name, dir_fd=dir_fd)
+    if st is not None:
+        if stat.S_ISDIR(st.st_mode):
+            safe_fs.delete_disposable(dir_fd, name, True)
+        else:
+            os.unlink(name, dir_fd=dir_fd)
 
 
 def _place(number):
@@ -548,9 +532,23 @@ def _copy_bundle(record_fd, source, name):
             for data in iter(lambda: reader.read(1 << 20), b''):
                 writer.write(data)
                 copied += len(data)
+            writer.flush()
+            os.fsync(writer.fileno())
         if copied != first.st_size or os.fstat(reader.fileno()).st_mtime_ns != first.st_mtime_ns:
             raise Unavailable('the bundle of commits changed while it was being saved')
     return copied
+
+
+def _flush_folders(fd):
+    """Persist directory entries, children before parents (including saved symlinks)."""
+    for name in os.listdir(fd):
+        if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+            child = os.open(name, NOFOLLOW_DIR, dir_fd=fd)
+            try:
+                _flush_folders(child)
+            finally:
+                os.close(child)
+    os.fsync(fd)
 
 
 def _build(copy_fd, record_fd, fresh, files):
@@ -562,6 +560,7 @@ def _build(copy_fd, record_fd, fresh, files):
         try:
             for rel, kind, size in files:
                 _copy_one(copy_fd, root_fd, rel, kind, size)
+            _flush_folders(root_fd)
         finally:
             os.close(root_fd)
     except BaseException:
@@ -607,9 +606,10 @@ def _publish(record_fd, place, own, fresh, files, bundle, origin, identity):
         lines.append('commits\t%d\t%s\t%s of the copy\'s own beyond the base commit (and whatever else its refs held), as a git bundle: '
                      'git fetch %s "refs/*:refs/copy/*"' % (size, held, '1 commit' if count == 1 else '%d commits' % count, held))
     _write_new(record_fd, listing, ('\n'.join(lines) + '\n').encode('utf-8', 'surrogateescape'))
+    os.fsync(record_fd)
 
 
-def save_leftovers(record, copy, exported=None, cap=None, commits=None, origin=None, wait=LOCK_WAIT, waiting=None):
+def save_leftovers(record, copy, exported=None, cap=None, commits=None, origin=None, wait=LOCK_WAIT, waiting=None, skipped=None):
     """Save what the patch cannot hold of the copy into a place of its own in RECORD, made new from the copy
     as it is now: all of it, or nothing. EXPORTED is base_paths of the commit the copy was made from.
     COMMITS: (path of a git bundle, how many commits it holds) to be saved with the files, or None. ORIGIN:
@@ -622,7 +622,7 @@ def save_leftovers(record, copy, exported=None, cap=None, commits=None, origin=N
     cap = tidy_policy.LEFTOVERS_CAP if cap is None else cap
     if os.path.islink(copy) or not os.path.isdir(copy):
         raise Unavailable('the copy is not a folder (%s)' % copy)
-    entries = sorted(_leftover_entries(copy, frozenset(exported), _patch_names(record)))
+    entries = sorted(_leftover_entries(copy, frozenset(exported), _patch_names(record), skipped))
     try:
         record_fd = os.open(record, NOFOLLOW_DIR)
     except OSError as error:
@@ -643,7 +643,7 @@ def save_leftovers(record, copy, exported=None, cap=None, commits=None, origin=N
                 biggest = max(files, key=lambda row: row[2])[0] if files else 'the bundle of commits'
                 raise Unsavable(len(files), total, biggest, 'they do not fit in the %s that are saved for one copy%s' % (
                     '%d MB' % (cap // 10 ** 6) if cap >= 10 ** 6 else '%d bytes' % cap,
-                    ' (%s of that are its commits)' % retained.megabytes(packed) if packed else ''))
+                    ' (%s of that are its commits)' % megabytes(packed) if packed else ''))
             _lock(record_fd, wait, waiting)
             fresh = BUILDING + str(os.getpid())
             for name in os.listdir(record_fd):

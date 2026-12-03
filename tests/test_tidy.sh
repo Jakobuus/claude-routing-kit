@@ -279,9 +279,9 @@ strand() {
   "$PY" -I - "$RK/lib" "$1" <<'PYE'
 import os, sys
 sys.path.insert(0, sys.argv[1])
-import settle
+import quarantine
 parent, name = os.path.split(sys.argv[2])
-settle.Taken(os.open(parent, os.O_RDONLY), parent, name, '', '', '')
+quarantine.Taken(os.open(parent, os.O_RDONLY), parent, name, '', '', '')
 os._exit(0)
 PYE
 }

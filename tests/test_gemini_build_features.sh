@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/gemini-evidence.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktmp)
 export ROUTING_KIT_HOME="$T/home"
@@ -23,7 +24,7 @@ esac
 STUB
 chmod +x "$T/bin/agy"
 for mode in empty multi denied; do
- out=$(env PATH="$T/bin:$PATH" KIT_AGY_ARGS="$T/args" KIT_AGY_MODE="$mode" "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo/sub" --name "$mode" --brief "$T/brief" --model stub --effort medium 2>&1)
+ out=$(env PATH="$T/bin:$PATH" KIT_AGY_ARGS="$T/args" KIT_AGY_MODE="$mode" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo/sub" --name "$mode" --brief "$T/brief" --model stub --effort medium 2>&1)
  code=$?
  run=$(find "$T/home/runs" -type d -name "*-$mode-*" | head -1)
  if [ "$mode" = empty ]; then
@@ -53,14 +54,14 @@ for mode in empty multi denied; do
 done
 # An existing branch named "kit" does not break the build (the old name kit/gemini-<run> could not exist beside it).
 git -C "$T/repo" branch kit
-out=$(env PATH="$T/bin:$PATH" KIT_AGY_ARGS="$T/args" KIT_AGY_MODE=denied "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name withkit --brief "$T/brief" --model stub 2>&1)
+out=$(env PATH="$T/bin:$PATH" KIT_AGY_ARGS="$T/args" KIT_AGY_MODE=denied "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name withkit --brief "$T/brief" --model stub 2>&1)
 assert_eq 0 "$?" 'a branch named kit does not break the build'
 run=$(find "$T/home/runs" -type d -name "*-withkit-*" | head -1)
 git -C "$T/repo" show-ref --verify "refs/heads/kit-gemini/$(basename "$run")" >/dev/null
 assert_eq 0 "$?" 'the build branch is made beside the branch kit'
 assert_contains "$out" "kit-gemini-build: branch: kit-gemini/$(basename "$run")" 'the branch is reported'
 for mode in error invalid crash prose; do
- out=$(env PATH="$T/bin:$PATH" KIT_AGY_ARGS="$T/args" KIT_AGY_MODE="$mode" "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name "$mode" --brief "$T/brief" --model stub 2>&1)
+ out=$(env PATH="$T/bin:$PATH" KIT_AGY_ARGS="$T/args" KIT_AGY_MODE="$mode" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name "$mode" --brief "$T/brief" --model stub 2>&1)
  code=$?
  run=$(find "$T/home/runs" -type d -name "*-$mode-*" | head -1)
  assert_eq false "$(grep -qx -- '--effort' "$T/args" && echo true || echo false)" 'effort omitted'
@@ -71,9 +72,10 @@ for mode in error invalid crash prose; do
  prose) assert_eq 0 "$code" 'prose succeeds'; assert_eq 0 "$(jq .denied_command_count "$run/manifest.json")" 'prose is not denial';;
  esac
 done
-cat > "$T/bin/agy" <<'STUB'
+cat > "$T/bin/agy" <<STUB
 #!/bin/bash
 sleep 30
+touch "$T/timeout-completed"
 STUB
 cat > "$T/bin/agy-grace" <<'STUB'
 #!/bin/bash
@@ -81,32 +83,36 @@ sleep 2
 echo '{"response":"done"}'
 STUB
 chmod +x "$T/bin/agy-grace"
-env KIT_AGY_BIN="$T/bin/agy-grace" KIT_AGY_TIMEOUT_GRACE=3 "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name grace --brief "$T/brief" --model stub --timeout 1 > "$T/grace.out" 2>&1
+env KIT_AGY_BIN="$T/bin/agy-grace" KIT_AGY_TIMEOUT_GRACE=3 "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name grace --brief "$T/brief" --model stub --timeout 1 > "$T/grace.out" 2>&1
 assert_eq 0 "$?" 'grace permits late success'
 run=$(find "$T/home/runs" -type d -name '*-grace-*' | head -1)
 assert_contains "$(cat "$run/result.md")" 'inside the grace' 'late success note'
 assert_eq true "$(jq '.agy_elapsed_seconds > 1' "$run/manifest.json")" 'elapsed recorded'
 for value in 08 09 1000000; do
- env KIT_AGY_TIMEOUT_GRACE="$value" "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name invalid-grace --brief "$T/brief" --model stub > "$T/invalid.out" 2>&1
+ env KIT_AGY_TIMEOUT_GRACE="$value" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name invalid-grace --brief "$T/brief" --model stub > "$T/invalid.out" 2>&1
  assert_eq 2 "$?" 'invalid grace rejected'
 done
-start=$SECONDS
-env PATH="$T/bin:$PATH" KIT_AGY_TIMEOUT_GRACE=0 "$ROOT/plugins/routing-kit/bin/kit-gemini-build" --repo "$T/repo" --name fix/timeout --brief "$T/brief" --model stub --timeout 1 > "$T/timeout.out" 2>&1
+# The outer bound includes export, staging and cleanup; the provider still has --timeout 1.
+run_with_timeout 120 env PATH="$T/bin:$PATH" KIT_AGY_TIMEOUT_GRACE=0 "$GEMINI_BUILD" --repo "$T/repo" --name fix/timeout --brief "$T/brief" --model stub --timeout 1 > "$T/timeout.out" 2>&1
 assert_eq 4 "$?" 'timeout failure'
 run=$(find "$T/home/runs" -name watchdog-fired -exec dirname {} \; | head -1)
 assert_contains "$(cat "$run/result.md")" 'Timeout:' 'timeout note'
-assert_eq true "$([ $((SECONDS-start)) -lt 10 ] && echo true)" 'timeout bounded'
+assert_eq no "$([ -e "$T/timeout-completed" ] && echo yes || echo no)" 'timeout ends the provider before natural completion'
 # Exercise the real export check with a deliberately corrupt diff producer.
-python3 - "$ROOT/plugins/routing-kit/lib/export.sh" "$T/export-corrupt.sh" <<'CORRUPT'
-import sys
+python3 - "$ROOT/plugins/routing-kit/lib/export.sh" "$T/export-corrupt.sh" "$T/corrupt-injected" <<'CORRUPT'
+import sys, shlex
 s = open(sys.argv[1]).read()
-s = s.replace('. "$EXPORT_LIB_DIR/../bin/kit-common"', '. "' + str(__import__('pathlib').Path(sys.argv[1]).parent.parent / 'bin/kit-common') + '"')
+libdir = str(__import__('pathlib').Path(sys.argv[1]).parent)
+s = s.replace('EXPORT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"',
+              'EXPORT_LIB_DIR=' + shlex.quote(libdir))
 needle = '--no-textconv --ignore-submodules=all "$base" > "$patch" 2>/dev/null || exit 4'
 assert needle in s
-s = s.replace(needle, needle + '\n    printf "corrupt patch\\n" > "$patch"')
+s = s.replace(needle, needle + '\n    printf "corrupt patch\\n" > "$patch"\n    : > ' + shlex.quote(sys.argv[3]))
 open(sys.argv[2], 'w').write(s)
 CORRUPT
 (
+ # This regression reports its own assertions, independently of earlier failures.
+ PASS_COUNT=0 FAIL_COUNT=0
  . "$ROOT/plugins/routing-kit/bin/kit-common"
  kit_require_python3
  . "$T/export-corrupt.sh"
@@ -114,6 +120,7 @@ CORRUPT
  echo hi > "$run/wt/hello.txt"
  run_build_patch_fresh "$run/wt" "$T/repo" "$(git -C "$T/repo" rev-parse HEAD)" 2> "$T/corrupt.err"
  code=$?
+ assert_eq yes "$([ -f "$T/corrupt-injected" ] && echo yes || echo no)" 'corrupt patch reached its self-check'
  assert_eq 4 "$code" 'corrupt patch rejected'
  assert_eq false "$([ -e "$run/build.patch" ] && echo true || echo false)" 'corrupt patch removed'
  [ "$FAIL_COUNT" -eq 0 ]

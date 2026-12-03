@@ -8,6 +8,10 @@
 # The one operation that deletes a copy an agent worked in; the end of a run (run_cleanup_checked in
 # lib/export.sh) and kit-tidy both use it. It decides no policy: it answers one question about one copy
 # and acts on the answer. All of it is lib/settle.py, which says how each step is made safe.
+# Process checks ask only about this user's processes, before and after taking the copy aside;
+# builders add no second check. Unknown keeps. One identity-bound skip list covers staging,
+# leftover discovery, seals and deletion: skipped contents may change, the folder may not.
+# Linux mount ids also refuse bind mounts on the same filesystem. See docs/ARCHITECTURE.md.
 #
 #   RECORD   the run folder that holds build.patch (what the patch cannot hold is saved into it, below)
 #   COPY     the workspace, wherever it is: RECORD/wt, or $KIT_HOME/retained/<name>
@@ -24,7 +28,8 @@
 # (2, with a usage line on stderr, only for a call that is not one of the forms above.)
 #
 # What counts as saved. The result of a build is its working tree, as a patch: staging the copy again must
-# give RECORD/build.patch byte for byte. What a patch cannot hold is saved into the record before the copy
+# give RECORD/build.patch byte for byte. The exact BASE is fetched by id if absent, even on no branch.
+# What a patch cannot hold is saved and fsynced (files, listings, bundles and folders) before the copy
 # goes, all of it or the copy stays:
 #   - leftover files (what git ignores: a log, say; folders named like installed dependencies or caches
 #     apart, those are made again by the next install), up to 100 MB for one copy, in a folder of this
@@ -38,7 +43,7 @@
 #   - a stash, or a commit that only another branch, a tag or another ref reaches;
 #   - content that was staged and is neither in HEAD nor in the working tree any more;
 #   - a submodule entry that differs from BASE; a worktree outside the copy that lives on its .git;
-#   - a folder in the copy that is on another file system (a mount point);
+#   - a folder in the copy on another filesystem, or a Linux bind mount on the same one;
 #   - a .git that cannot be read whole: it is no plain folder any more, holds a pipe or a device, or does
 #     not answer a question within two minutes (its config can make git wait on a file for ever).
 # What is NOT kept and NOT saved, on purpose: a commit that only a reflog or ORIG_HEAD still knows (one

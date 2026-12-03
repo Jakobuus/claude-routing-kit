@@ -102,7 +102,7 @@ direct() { # MODE [ENV...]: runs a build; sets dout dcode drun
   rm -f "$STATE/argv" "$STATE/resumes" "$STATE/resume-cwd"
   dhome=$(mktmp)
   dout=$(env PATH="$DB:/usr/bin:/bin" STUB_STATE="$STATE" FAKE_MODE="$mode" ROUTING_KIT_HOME="$dhome" "$@" \
-    "$BIN" --no-paseo --repo "$(mk_src_repo)" --name cont --brief "$W/brief.md" 2>&1)
+    "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --no-paseo --repo "$(mk_src_repo)" --name cont --brief "$W/brief.md" 2>&1)
   dcode=$?
   drun=$(printf '%s\n' "$dout" | sed -n 's/^kit-codex-build: run dir: //p' | head -1)
 }
@@ -142,7 +142,7 @@ direct never KIT_CODEX_CONTINUES=abc
 assert_eq 2 "$dcode" 'direct: a bad KIT_CODEX_CONTINUES is refused (exit 2)'
 
 # ---- 3. Paseo mode ----------------------------------------------------------------------------
-P=$(TMPDIR="$HOME" mktmp)
+P=$(cachetmp)
 mkdir -p "$P/bin" "$P/state"
 export STUB_STATE_P="$P/state"
 cat > "$P/bin/paseo" <<'STUB'
@@ -196,9 +196,9 @@ PR=$P/repo; mkdir -p "$PR"; git -C "$PR" init -q; echo hello > "$PR/a.txt"; git 
 paseo_run() { # MODE [ENV...]: sets pout pcode prun
   mode=$1; shift
   rm -f "$P/state/"*
-  phome=$(TMPDIR="$HOME" mktmp)
+  phome=$(cachetmp)
   pout=$(env PATH="$P/bin:/usr/bin:/bin" STUB_STATE_P="$P/state" STUB_MODE="$mode" ROUTING_KIT_HOME="$phome" "$@" \
-    "$BIN" --paseo --timeout "${PASEO_TEST_TIMEOUT:-1800}" --repo "$PR" --name cont --brief "$W/brief.md" 2>&1)
+    "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --paseo --timeout "${PASEO_TEST_TIMEOUT:-1800}" --repo "$PR" --name cont --brief "$W/brief.md" 2>&1)
   pcode=$?
   prun=$(dirname "$(find "$phome/runs" -name manifest.json -print | head -1)")
 }

@@ -1,0 +1,126 @@
+#!/bin/bash
+# scripts/stage-release VERSION: require clean source/release trees and matching plugin version.
+# Apply the filtered public delta in the release clone, commit with its noreply identity, scan
+# privacy with the required private list, push to staging, dispatch check and wait for its result.
+# Print the exact public push command for a person. This script never pushes to origin.
+# RK_RELEASE_CLONE and ROUTING_KIT_PRIVATE_LIST override the maintainer defaults.
+set -eu
+
+# These are the only paths omitted from the published delta.
+EXCLUDE=(
+  maintainer/
+  tests/test_refresh.sh
+  tests/test_refresh_loop.sh
+  tests/test_research.sh
+  tests/fixtures/refresh/
+  tests/refresh-git-wrapper.py
+)
+
+refuse() { printf 'stage-release: %s\n' "$*" >&2; exit 1; }
+[ "$#" -eq 1 ] || refuse 'usage: scripts/stage-release VERSION'
+version=$1
+# A version becomes both a ref and a commit message; accept release versions only.
+case "$version" in ''|*[!A-Za-z0-9._+-]*|[-.]*|*..*) refuse 'invalid version';; esac
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+clone=${RK_RELEASE_CLONE:-$HOME/.config/routing-kit-dev/release-clone}
+private_list=${ROUTING_KIT_PRIVATE_LIST:-$HOME/.config/routing-kit-dev/banned.txt}
+cd "$ROOT"
+work_status=$(git status --porcelain --untracked-files=all) || refuse 'cannot inspect work tree'
+[ -z "$work_status" ] || refuse 'dirty work tree'
+head=$(git rev-parse --verify HEAD)
+actual=$(git show "$head:plugins/routing-kit/.claude-plugin/plugin.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+[ "$version" = "$actual" ] || refuse 'version does not match plugin at HEAD'
+[ -d "$clone" ] || refuse 'release clone missing'
+clone=$(cd "$clone" && pwd -P)
+clone_status=$(git -C "$clone" status --porcelain --untracked-files=all) || refuse 'cannot inspect release clone'
+[ -z "$clone_status" ] || refuse 'dirty release clone'
+email=$(git -C "$clone" config user.email) || refuse 'configure a GitHub noreply identity in release clone'
+python3 -c 'import re,sys; sys.exit(0 if re.fullmatch(r"[A-Za-z0-9+_.-]+@users\.noreply\.github\.com",sys.argv[1]) else 1)' "$email" \
+  || refuse 'release clone identity must be a GitHub noreply address'
+[ -f "$private_list" ] && [ -r "$private_list" ] || refuse 'private list missing or unreadable'
+# GitHub CLI otherwise prefers origin (the public repo). Pin every call to staging.
+staging_url=$(git -C "$clone" config --get remote.staging.url) || refuse 'staging remote missing'
+GH_REPO=$(python3 -c '
+import re,sys
+from urllib.parse import urlparse
+url=sys.argv[1]
+if re.match(r"^[^/@]+@[^/:]+:", url):
+    host, path=url.split("@",1)[1].split(":",1)
+else:
+    parsed=urlparse(url)
+    host, path=parsed.hostname, parsed.path.lstrip("/")
+if path.endswith(".git"):
+    path=path[:-4]
+if not host or not re.fullmatch(r"[A-Za-z0-9.-]+",host) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",path):
+    sys.exit("stage-release: staging remote must name a GitHub repository")
+print(host + "/" + path)
+' "$staging_url")
+export GH_REPO
+candidate="candidate-$version"
+release="release-$version"
+git check-ref-format "refs/heads/$candidate" || refuse 'invalid version ref'
+# --multiple fetches both remotes; `fetch origin staging` would fetch a ref named staging from origin.
+git -C "$clone" fetch --multiple origin staging
+if git -C "$clone" show-ref --verify --quiet "refs/heads/$candidate"; then
+  refuse "candidate branch $candidate exists"
+fi
+remote_refs=$(git -C "$clone" ls-remote --heads staging "refs/heads/$release") || refuse 'cannot inspect staging branches'
+[ -z "$remote_refs" ] || refuse "staging branch $release exists"
+
+patch=$(mktemp "${TMPDIR:-/tmp}/release-stage.XXXXXX")
+trap 'rm -f "$patch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+paths=(.)
+for path in "${EXCLUDE[@]}"; do
+  paths+=(":(top,exclude,literal)${path%/}")
+done
+# Disabling rename detection stops a rename across the boundary leaking a private path.
+git diff --binary --no-renames main.."$head" -- "${paths[@]}" > "$patch"
+[ -s "$patch" ] || refuse 'no public changes to stage'
+git -C "$clone" checkout -b "$candidate" origin/main
+git -C "$clone" apply --index "$patch"
+# Set both identities: an inherited author environment must not leak into the release.
+GIT_AUTHOR_NAME='Routing Kit release' GIT_AUTHOR_EMAIL="$email" \
+GIT_COMMITTER_NAME='Routing Kit release' GIT_COMMITTER_EMAIL="$email" \
+  git -C "$clone" -c commit.gpgsign=false commit -m "Release $version"
+id=$(git -C "$clone" rev-parse HEAD)
+ROUTING_KIT_PRIVATE_LIST="$private_list" "$ROOT/scripts/privacy-check" "$clone"
+# Check again after scanning; never request a forced update.
+remote_refs=$(git -C "$clone" ls-remote --heads staging "refs/heads/$release") || refuse 'cannot inspect staging branches'
+[ -z "$remote_refs" ] || refuse "staging branch $release exists"
+git -C "$clone" push staging "$id:refs/heads/$release"
+cd "$clone"
+gh workflow run check --ref "$release"
+# Dispatch does not return a run id. This new branch has no prior dispatch; bind the lookup to its commit too.
+attempt=0
+run=
+while [ "$attempt" -lt 30 ]; do
+  runs=$(gh run list --workflow check --branch "$release" --event workflow_dispatch --commit "$id" \
+    --json databaseId,url,headSha --limit 1)
+  run=$(printf '%s' "$runs" | python3 -c '
+import json,sys
+runs=json.load(sys.stdin)
+if runs:
+    r=runs[0]
+    if r["headSha"] != sys.argv[1] or not isinstance(r["databaseId"], int) or not r["url"]:
+        sys.exit("unexpected workflow run")
+    print(str(r["databaseId"]) + " " + r["url"])
+' "$id")
+  [ -z "$run" ] || break
+  attempt=$((attempt + 1))
+  sleep 2
+done
+[ -n "$run" ] || refuse 'check workflow run not found'
+run_id=${run%% *}
+printf 'Check: %s\n' "${run#* }"
+if gh run watch "$run_id" --exit-status; then
+  echo 'CHECK: GREEN'
+else
+  echo 'CHECK: RED'
+  exit 1
+fi
+printf 'Candidate: %s\n' "$id"
+# POSIX single quoting, including a clone path containing an apostrophe.
+quoted_clone=$(printf '%s' "$clone" | sed "s/'/'\\\\''/g")
+printf "git -C '%s' push origin %s:refs/heads/main\n" "$quoted_clone" "$id"

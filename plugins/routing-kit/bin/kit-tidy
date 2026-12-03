@@ -5,7 +5,9 @@
 # Housekeeping that is safe to run at any time and any number of times. Every build starts it
 # (run_sweep_stale in lib/export.sh calls kit-tidy --background), and so does every session start. It
 # looks at every kept build copy and every run record, asks lib/tidy_policy.py what should happen to
-# each, and does it (lib/tidy.py).
+# each, and does it (lib/tidy.py). Copy moves/recovery belong to quarantine; descriptor deletion
+# belongs to safe_fs. Process checks inside settle and scratch ask only about this user's processes;
+# unknown keeps. See docs/ARCHITECTURE.md.
 #
 # The rule: a copy whose work is not provably in a checked patch is never deleted automatically, at any
 # age. kit-tidy itself deletes no copy at all. For a kept copy whose note says its work was saved (and,

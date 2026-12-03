@@ -471,7 +471,7 @@ brief=$(mktmp)/brief.md; echo 'do it' > "$brief"
 
 home=$(mktmp)
 bin=$(mk_codex clean 'echo hi > hello.txt')
-out=$(env PATH="$bin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" "$BIN/kit-codex-build" --no-paseo --repo "$src" --name direct-clean --brief "$brief" 2>&1)
+out=$(env PATH="$bin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-codex-build" --no-paseo --repo "$src" --name direct-clean --brief "$brief" 2>&1)
 assert_eq 0 "$?" "direct Codex, clean run: exit 0"
 run=$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
 assert_eq "no" "$([ -e "$run/wt" ] && echo yes || echo no)" "direct Codex, clean run: the copy is deleted"
@@ -480,7 +480,7 @@ assert_contains "$(cat "$run/build.patch")" "+hi" "direct Codex, clean run: buil
 
 home=$(mktmp)
 bin=$(mk_codex ignored 'echo hi > hello.txt; echo notes > debug.log')
-out=$(env PATH="$bin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" "$BIN/kit-codex-build" --no-paseo --repo "$src" --name direct-ignored --brief "$brief" 2>&1)
+out=$(env PATH="$bin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-codex-build" --no-paseo --repo "$src" --name direct-ignored --brief "$brief" 2>&1)
 assert_eq 0 "$?" "direct Codex, ignored file: exit 0"
 run=$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
 assert_eq "no" "$([ -e "$run/wt" ] && echo yes || echo no)" "direct Codex, ignored file: the copy is deleted"
@@ -498,7 +498,7 @@ mk_agy() { # BODY
 }
 home=$(mktmp)
 agy=$(mk_agy 'echo hi > hello.txt')
-KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$BIN/kit-gemini-build" --repo "$src" --name gem-clean --brief "$brief" --model stub >/dev/null 2>&1
+KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-gemini-build" --repo "$src" --name gem-clean --brief "$brief" --model stub >/dev/null 2>&1
 assert_eq 0 "$?" "Gemini, clean run: exit 0"
 run=$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
 assert_eq "no" "$([ -e "$run/wt" ] && echo yes || echo no)" "Gemini, clean run: the copy is deleted"
@@ -507,7 +507,7 @@ assert_eq done "$(jq -r .cleanup "$run/manifest.json")" "Gemini, clean run: the 
 
 home=$(mktmp)
 agy=$(mk_agy 'echo hi > hello.txt; echo notes > debug.log')
-KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$BIN/kit-gemini-build" --repo "$src" --name gem-ignored --brief "$brief" --model stub >/dev/null 2>&1
+KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-gemini-build" --repo "$src" --name gem-ignored --brief "$brief" --model stub >/dev/null 2>&1
 run=$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
 assert_eq "no" "$([ -e "$run/wt" ] && echo yes || echo no)" "Gemini, ignored file: the copy is deleted"
 assert_eq "" "$(ls -A "$home/retained" 2>/dev/null)" "Gemini, ignored file: nothing is retained"
@@ -520,7 +520,7 @@ assert_eq done "$(jq -r .cleanup "$run/manifest.json")" "Gemini, ignored file: t
 home=$(mktmp)
 mkdir -p "$home"; : > "$home/retained"
 agy=$(mk_agy 'echo hi > hello.txt; echo w > w.txt; git add w.txt; git -c user.name=a -c user.email=a@b stash -q')   # a stash: the copy cannot just be deleted
-KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$BIN/kit-gemini-build" --repo "$src" --name gem-stuck --brief "$brief" --model stub >/dev/null 2>&1
+KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-gemini-build" --repo "$src" --name gem-stuck --brief "$brief" --model stub >/dev/null 2>&1
 run=$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
 assert_eq "yes" "$([ -e "$run/wt" ] && echo yes || echo no)" "Gemini, unmovable copy: it stays in the run folder"
 assert_eq kept "$(jq -r .cleanup "$run/manifest.json")" "Gemini, unmovable copy: the manifest says kept, not done"
@@ -531,14 +531,14 @@ pidf=$(mktmp)/child.pid
 spawn='python3 -c "import subprocess,sys; p=subprocess.Popen([\"sleep\",\"15\"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); open(sys.argv[1],\"w\").write(str(p.pid))" '"$pidf"
 home=$(mktmp)
 bin=$(mk_codex child "echo hi > hello.txt; $spawn")
-env PATH="$bin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" "$BIN/kit-codex-build" --no-paseo --repo "$src" --name direct-child --brief "$brief" >/dev/null 2>&1
+env PATH="$bin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-codex-build" --no-paseo --repo "$src" --name direct-child --brief "$brief" >/dev/null 2>&1
 run=$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
 assert_eq hi "$(cat "$home/retained/$(basename "$run")/hello.txt" 2>/dev/null)" "direct Codex, detached child still in the copy: the copy is retained"
 assert_contains "$(cat "$home/retained/$(basename "$run").why" 2>/dev/null)" "a process still has" "direct Codex, detached child: the note says why"
 kill "$(cat "$pidf")" 2>/dev/null
 home=$(mktmp)
 agy=$(mk_agy "echo hi > hello.txt; $spawn")
-KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$BIN/kit-gemini-build" --repo "$src" --name gem-child --brief "$brief" --model stub >/dev/null 2>&1
+KIT_AGY_BIN="$agy" ROUTING_KIT_HOME="$home" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-gemini-build" --repo "$src" --name gem-child --brief "$brief" --model stub >/dev/null 2>&1
 run=$(find "$home/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
 assert_eq hi "$(cat "$home/retained/$(basename "$run")/hello.txt" 2>/dev/null)" "Gemini, detached child still in the copy: the copy is retained"
 kill "$(cat "$pidf")" 2>/dev/null
@@ -562,7 +562,7 @@ if [ "$(uname)" = Darwin ]; then
     printf '{"version":1,"claude_plan":"api","codex":"none","jules":false,"kimi":true,"glm":false,"paseo":false}\n' > "$1/profile.json"
     env ROUTING_KIT_HOME="$1" KIT_CLAUDE_BIN="$2" KIT_KEYCHAIN_CMD="$kc" PROVIDER_FOR_FAKE_KEYCHAIN=kimi \
       KIT_GATE_UPSTREAM="http://127.0.0.1:1" GATE_TEST_UPSTREAM_INSECURE=1 ROUTING_KIT_KEEP_RUNS=0 \
-      bash "$BIN/locked-build" --provider kimi --repo "$src" --name "$3" --brief "$brief"
+      "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$BIN/locked-build" --provider kimi --repo "$src" --name "$3" --brief "$brief"
   }
   home=$(mktmp)
   claude=$(mk_claude 'echo hi > hello.txt')
@@ -590,7 +590,7 @@ printf '{"version":1,"claude_plan":"api","codex":"codex","jules":false,"kimi":fa
 bin=$(mk_codex selftest 'echo hi > hello.txt')
 # selftest asks `codex --version` first; the stub answers any call that has no -C
 sed -i.bak 's|^cat >/dev/null$|[ "$1" = "--version" ] \&\& { echo "codex fake 0.0.0"; exit 0; }\ncat >/dev/null|' "$bin/codex"
-out=$(env ROUTING_KIT_HOME="$home" PATH="$bin:$PATH" "$BIN/kit-selftest" 2>&1)
+out=$(env ROUTING_KIT_HOME="$home" PATH="$bin:$PATH" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-selftest" 2>&1)
 assert_contains "$out" "codex: ok" "selftest: the codex check passes"
 assert_eq "" "$(find "$home/runs" -mindepth 2 -maxdepth 2 -name wt 2>/dev/null)" "selftest: no copy is left in the run folder"
 assert_eq "" "$(ls -A "$home/retained" 2>/dev/null)" "selftest: nothing is retained"
@@ -602,7 +602,7 @@ sed -i.bak 's|^cat >/dev/null$|[ "$1" = "--version" ] \&\& { echo "codex fake 0.
 # An unrelated retained copy whose name happens to match is never touched.
 mkdir -p "$home/retained/2026-01-01-customer-kit-selftest-codex-ABC123"
 echo valuable > "$home/retained/2026-01-01-customer-kit-selftest-codex-ABC123/valuable"
-out=$(env ROUTING_KIT_HOME="$home" PATH="$bin:$PATH" "$BIN/kit-selftest" 2>&1)
+out=$(env ROUTING_KIT_HOME="$home" PATH="$bin:$PATH" "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN/kit-selftest" 2>&1)
 assert_contains "$out" "codex: ok" "selftest with a kept copy: the codex check passes"
 assert_eq "2026-01-01-customer-kit-selftest-codex-ABC123" "$(ls -A "$home/retained" 2>/dev/null)" "selftest removes its own kept copy and nothing else"
 assert_eq valuable "$(cat "$home/retained/2026-01-01-customer-kit-selftest-codex-ABC123/valuable" 2>/dev/null)" "selftest leaves an unrelated retained copy with a matching name alone"

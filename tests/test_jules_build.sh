@@ -126,7 +126,7 @@ home=$(mktmp)
 fakebin=$(mk_fake_jules_bin)
 assert_exit 2 "dirty repo refused" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true"
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true"
 
 # --- jules missing -> 3, with the install line ---
 src=$(mk_src_repo)
@@ -135,7 +135,7 @@ home=$(mktmp)
 emptybin=$(mktmp)
 out=$(env PATH="$emptybin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true" 2>&1)
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true" 2>&1)
 code=$?
 assert_eq 3 "$code" "missing jules exits 3"
 assert_contains "$out" "npm install -g @google/jules" "missing-jules message has the install line"
@@ -150,7 +150,7 @@ fakebin=$(mk_fake_jules_bin)
 assert_exit 0 "passing verify exits 0" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "test -f hello.txt"
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "test -f hello.txt"
 
 ledger="$home/ledger.tsv"
 if [ -f "$ledger" ]; then
@@ -169,7 +169,7 @@ fakebin=$(mk_fake_jules_bin)
 out=$(env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "exit 1" 2>&1)
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "exit 1" 2>&1)
 code=$?
 if [ "$code" -ne 0 ]; then pass; else fail "failing verify must exit non-zero (got 0)"; fi
 
@@ -194,9 +194,9 @@ fakebin=$(mk_fake_jules_bin)
 env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name secrun --brief "$d/brief.md" --verify "true" >/tmp/rk-test-jules-p1-out.$$ 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name secrun --brief "$d/brief.md" --verify "true" >"$d/jules-p1.out" 2>&1
 code=$?
-rm -f /tmp/rk-test-jules-p1-out.$$
+rm -f "$d/jules-p1.out"
 assert_eq 0 "$code" "a key-looking string in the brief does not stop the run (same access as Claude, 24/11)"
 
 # The run above writes exactly one ledger line, and no secret-scan file exists.
@@ -221,7 +221,7 @@ fakebin=$(mk_fake_jules_bin)
 env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$snap_home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$snap_runs" KIT_JULES_WORKTREES_DIR="$snap_wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name snaprun --brief "$brief" --verify "true" >/dev/null 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name snaprun --brief "$brief" --verify "true" >/dev/null 2>&1
 run_dir=$(find "$snap_runs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)
 if [ -n "$run_dir" ] && [ -f "$run_dir/brief.md" ] && diff -q "$brief" "$run_dir/brief.md" >/dev/null 2>&1; then
   pass
@@ -248,7 +248,7 @@ fakebin=$(mk_fake_jules_bin_toctou "$stdin_capture" "$d/brief.md" 'TAMPERED-MARK
 env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$toctou_home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$toctou_runs" KIT_JULES_WORKTREES_DIR="$toctou_wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name toctourun --brief "$d/brief.md" --verify "true" >/dev/null 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name toctourun --brief "$d/brief.md" --verify "true" >/dev/null 2>&1
 if [ -f "$stdin_capture" ] && grep -q "ORIGINAL-MARKER" "$stdin_capture" \
   && ! grep -q "TAMPERED-MARKER" "$stdin_capture"; then
   pass
@@ -264,7 +264,7 @@ home=$(mktmp)
 emptybin=$(mktmp)
 env PATH="$emptybin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true" >/dev/null 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true" >/dev/null 2>&1
 if [ -f "$home/ledger.tsv" ]; then
   lines=$(grep -c $'\tjules\t' "$home/ledger.tsv")
   assert_eq 1 "$lines" "missing-jules preflight failure still writes exactly one ledger line"
@@ -282,7 +282,7 @@ fakebin=$(mk_fake_jules_bin Failed)
 assert_exit 4 "Jules Failed status maps to provider-error exit 4" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name failrun --brief "$brief" --verify "true"
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name failrun --brief "$brief" --verify "true"
 
 # --- finding 2: a status needing a human (e.g. "Awaiting User Feedback")
 # maps to 4, not the old lockdown code 5. ---------------------------------
@@ -294,7 +294,7 @@ fakebin=$(mk_fake_jules_bin "Awaiting User Feedback")
 assert_exit 4 "a needs-a-human Jules status maps to provider-error exit 4" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name humanrun --brief "$brief" --verify "true"
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name humanrun --brief "$brief" --verify "true"
 
 # --- finding 2: a timeout maps to 4, not the undocumented 124. -----------
 src=$(mk_src_repo)
@@ -305,7 +305,7 @@ fakebin=$(mk_fake_jules_bin Pending)
 assert_exit 4 "a Jules timeout maps to provider-error exit 4" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name timeoutrun --brief "$brief" --verify "true" --timeout 1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name timeoutrun --brief "$brief" --verify "true" --timeout 1
 
 # --- finding 3: a git failure after Jules verify must not report success ----
 src=$(mk_src_repo)
@@ -316,7 +316,7 @@ fakebin=$(mk_fake_jules_bin Completed)
 out=$(env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name stagefailrun --brief "$brief" --verify "chmod 000 .git" 2>&1)
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name stagefailrun --brief "$brief" --verify "chmod 000 .git" 2>&1)
 code=$?
 wt_dir=$(find "$wts" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)
 [ -n "$wt_dir" ] && chmod -R 755 "$wt_dir/.git" 2>/dev/null
@@ -334,7 +334,7 @@ home=$(mktmp)
 bad_name=$'job\nforged\trow'
 assert_exit 2 "a --name with an embedded newline/tab is refused" -- env ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name "$bad_name" --brief "$brief" --verify "true"
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name "$bad_name" --brief "$brief" --verify "true"
 if [ -f "$home/ledger.tsv" ]; then
   fail "a rejected --name must never reach the ledger"
 else
@@ -354,9 +354,9 @@ fakebin=$(mk_fake_jules_bin)
 env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name envrun --brief "$d/.env" --verify "true" >/tmp/rk-test-jules-env-out.$$ 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name envrun --brief "$d/.env" --verify "true" >"$d/jules-env.out" 2>&1
 code=$?
-rm -f /tmp/rk-test-jules-env-out.$$
+rm -f "$d/jules-env.out"
 assert_eq 0 "$code" "a brief named .env starts the run (no filename rule any more)"
 
 # --- re-review P2: a ledger write failure (KIT_HOME can't be created) must
@@ -369,7 +369,7 @@ emptybin=$(mktmp)
 badhome="/dev/null/rk-review-$$"
 out=$(env PATH="$emptybin:/usr/bin:/bin" ROUTING_KIT_HOME="$badhome" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true" 2>&1)
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name myrun --brief "$brief" --verify "true" 2>&1)
 code=$?
 assert_eq 3 "$code" "a ledger write failure must not mask the real (missing-jules) exit code"
 assert_contains "$out" "jules login" "the missing-jules message still comes through"
@@ -383,7 +383,7 @@ home=$(mktmp)
 fakebin=$(mk_fake_jules_bin)
 assert_exit 2 "a --name with no slug-safe characters is refused" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name '!!!' --brief "$brief" --verify "true"
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name '!!!' --brief "$brief" --verify "true"
 if [ -f "$home/ledger.tsv" ]; then
   fail "a --name that fails slug validation must never reach the ledger"
 else
@@ -393,17 +393,17 @@ fi
 # Contact details and tokens in a brief both start the run (no scan).
 src=$(mk_src_repo); brief=$(mk_brief); home=$(mktmp); fakebin=$(mk_fake_jules_bin)
 printf 'contact someone''@example.org in /Us''ers/example/project\n' >> "$brief"
-assert_exit 0 "contact details pass Jules credential scan" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo KIT_JULES_POLL_SECS=1 "$BIN" --repo "$src" --name contact --brief "$brief" --verify true
+assert_exit 0 "contact details pass Jules credential scan" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo KIT_JULES_POLL_SECS=1 "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name contact --brief "$brief" --verify true
 printf 'token gh''p_abcdefgh1234\n' >> "$brief"
-assert_exit 0 "a token in the brief starts the run" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$(mktmp)" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo KIT_JULES_POLL_SECS=1 "$BIN" --repo "$src" --name secret --brief "$brief" --verify true
+assert_exit 0 "a token in the brief starts the run" -- env PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$(mktmp)" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo KIT_JULES_POLL_SECS=1 "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name secret --brief "$brief" --verify true
 
 authbin=$(mktmp); brief=$(mk_brief)
 printf '#!/bin/bash\necho "not logged in"\nexit 1\n' > "$authbin/jules"; chmod +x "$authbin/jules"
-out=$(env PATH="$authbin:/usr/bin:/bin" ROUTING_KIT_HOME="$(mktmp)" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo "$BIN" --repo "$src" --name auth --brief "$brief" --verify true 2>&1); code=$?
+out=$(env PATH="$authbin:/usr/bin:/bin" ROUTING_KIT_HOME="$(mktmp)" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name auth --brief "$brief" --verify true 2>&1); code=$?
 assert_eq 3 "$code" "Jules login failure exits 3"
 assert_contains "$out" "jules login" "Jules login failure gives command"
 printf '#!/bin/bash\necho "provider overloaded"\nexit 1\n' > "$authbin/jules"; chmod +x "$authbin/jules"
-assert_exit 4 "Jules provider failure exits 4" -- env PATH="$authbin:/usr/bin:/bin" ROUTING_KIT_HOME="$(mktmp)" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo "$BIN" --repo "$src" --name provider --brief "$brief" --verify true
+assert_exit 4 "Jules provider failure exits 4" -- env PATH="$authbin:/usr/bin:/bin" ROUTING_KIT_HOME="$(mktmp)" KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name provider --brief "$brief" --verify true
 
 # --- Linux (and WSL2, which reports uname as Linux) is a supported system
 # now: a faked Linux uname must run the whole build normally, not refuse
@@ -422,7 +422,7 @@ fakebin=$(mk_fake_jules_bin)
 assert_exit 0 "jules build runs on a faked Linux uname" -- env PATH="$fakeuname:$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
   KIT_JULES_RUNS_DIR="$runs" KIT_JULES_WORKTREES_DIR="$wts" KIT_JULES_POLL_SECS=1 \
-  "$BIN" --repo "$src" --name linuxrun --brief "$brief" --verify "test -f hello.txt"
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name linuxrun --brief "$brief" --verify "test -f hello.txt"
 
 # Native Windows (no WSL) is not supported: a MINGW64_NT-shaped uname
 # refuses with the supported-systems message.
@@ -437,7 +437,7 @@ brief=$(mk_brief)
 home=$(mktmp)
 out=$(env PATH="$winbin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name winrun --brief "$brief" --verify "true" 2>&1)
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name winrun --brief "$brief" --verify "true" 2>&1)
 code=$?
 assert_eq 2 "$code" "jules build refuses on a faked native-Windows uname"
 assert_contains "$out" "routing-kit needs macOS, Linux, or WSL2 on Windows" "jules build prints the supported-systems message on native Windows"
@@ -451,7 +451,7 @@ home=$(mktmp)
 fakebin=$(mk_fake_jules_bin)
 out=$(env KIT_TEST_NO_JQ=1 PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name nojqrun --brief "$brief" --verify "true" 2>&1)
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name nojqrun --brief "$brief" --verify "true" 2>&1)
 code=$?
 assert_eq 3 "$code" "jules build exits 3 when jq is missing"
 assert_contains "$out" "install jq" "jules build gives the install-jq hint"
@@ -464,7 +464,7 @@ home=$(mktmp)
 fakebin=$(mk_fake_jules_bin)
 out=$(env KIT_TEST_NO_PYTHON3=1 PATH="$fakebin:/usr/bin:/bin" ROUTING_KIT_HOME="$home" \
   KIT_JULES_ALLOW_LOCAL_ORIGIN=1 KIT_JULES_REPO_SLUG=test/repo \
-  "$BIN" --repo "$src" --name nopy3run --brief "$brief" --verify "true" 2>&1)
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$BIN" --repo "$src" --name nopy3run --brief "$brief" --verify "true" 2>&1)
 code=$?
 assert_eq 3 "$code" "jules build exits 3 when python3 is missing"
 assert_contains "$out" "install python3" "jules build gives the install-python3 hint, not a false secret-scan refusal"

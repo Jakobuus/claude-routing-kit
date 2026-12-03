@@ -280,10 +280,31 @@ assert_eq "keep-me" "$(cat "$r/$repaired/notes.log" 2>/dev/null)" "a listing who
 # review 2, finding 7: a file that grows while it is copied is not saved by copying its old length
 r=$(mkrun a.txt); : > "$r/build.patch"; echo a > "$r/wt/a.txt"; echo start > "$r/wt/growing.log"
 mkdir "$r/leftovers"; echo earlier > "$r/leftovers/earlier.log"; printf '1 files saved (8 bytes), 0 skipped\nsaved\t8\tearlier.log\n' > "$r/leftovers.txt"
-( while :; do echo more >> "$r/wt/growing.log"; done ) & grower=$!
-n=0; while [ "$(wc -c < "$r/wt/growing.log")" -lt 2000 ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done
-out=$(SAVE "$r" 2>&1); rc=$?
-{ kill $grower; wait $grower; } 2>/dev/null
+# A free-running writer can be descheduled for the entire copy in a parallel suite.
+# Grow the real file immediately after the copy takes its first descriptor stat.
+out=$(kit_python3 - "$LIB" "$r" 2>&1 <<'PYGROW'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import workspace_files as wf
+record = sys.argv[2]
+path = os.path.join(record, 'wt', 'growing.log')
+target = os.stat(path)
+real_stat = os.fstat
+grown = False
+def grow_after_stat(fd):
+    global grown
+    seen = real_stat(fd)
+    if not grown and (seen.st_dev, seen.st_ino) == (target.st_dev, target.st_ino):
+        grown = True
+        with open(path, 'ab') as writer:
+            writer.write(b'more\n')
+    return seen
+os.fstat = grow_after_stat
+status = wf.main(['save-leftovers', record, record + '/wt', record + '/base', 'HEAD'])
+assert grown, 'fixture did not reach the file copy'
+sys.exit(status)
+PYGROW
+); rc=$?
 [ "$rc" -ne 0 ] && pass || fail "a file that grows while it is copied fails the save (exit $rc: $out)"
 assert_contains "$out" "growing.log changed while it was being saved" "a growing file: the reason names it"
 assert_eq "earlier" "$(cat "$r/leftovers/earlier.log" 2>/dev/null)" "a failed save leaves the earlier save as it was"

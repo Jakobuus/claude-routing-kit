@@ -51,13 +51,7 @@ run_cfg="$(kit_realpath "$run_cfg")"
 run_tmp="$(kit_realpath "$run_tmp")"
 claude_bin="$(kit_realpath "$d")/fake-claude-bin"
 
-port=$(/usr/bin/python3 -c '
-import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])
-s.close()
-')
+port=$(/usr/bin/python3 "$REPO_ROOT/tests/free_ports.py" 1) || exit 1
 
 profile="$d/profile.sb"
 seatbelt_generate "$profile" "$wt" "$run_home" "$run_cfg" "$run_tmp" "$claude_bin" "$port"
@@ -451,17 +445,9 @@ echo \$? >> "\$out_file.code"
 RUNNER_EOF
   chmod +x "$conc_runner"
 
-  # Fixed, widely-separated ports per side (not an OS-assigned bind(0) pick
-  # per side, unlike production code): each canaries_run call also opens
-  # stub listeners on port+1/port+2 for its own network probes, and two
-  # independent bind(0)-then-close pickers running this close together can
-  # coincide or collide under heavy, tight-loop ephemeral-port churn -- a
-  # real but SEPARATE hazard from the one this test targets (see the
-  # concurrency comment above). Fixed, far-apart blocks keep this
-  # regression test focused on the real-$HOME/Keychain race being tested
-  # here, not that unrelated port-reuse timing issue.
-  port_a=$((21000 + conc_i * 10))
-  port_b=$((26000 + conc_i * 10))
+  # Check both three-port blocks together, including the UDP probe, against real binds.
+  read -r port_a port_b < <(/usr/bin/python3 "$REPO_ROOT/tests/free_ports.py" 2)
+  [ -n "$port_a" ] && [ -n "$port_b" ] || exit 1
 
   bash "$conc_runner" "$cd/a" "$src_a" "$cd/a.out" "$port_a" &
   pid_a=$!

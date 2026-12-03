@@ -1,141 +1,53 @@
 #!/usr/bin/env python3
-"""Settle a build copy: prove that its work is saved in the run's patch, then delete that very copy.
-
-This is the one place that deletes a copy an agent worked in. The end of a run (run_cleanup_checked in
-lib/export.sh) and the tidy of kept copies both call it, so "the work is saved" means the same thing
-everywhere, and the proof is always about the folder that is then deleted. It decides no policy (ages,
-classes, who is warned): it answers one question about one copy and acts on the answer.
-
-  settle.py settle KIT_HOME RECORD COPY REPO BASE      prints one line, and exits with it:
-        deleted            0   the work is in RECORD/build.patch; leftovers saved; the copy is gone
-        unsaved: <why>    10   the work is not shown to be saved; the copy is back where it was
-        busy: <why>       11   a process has its working folder or an open file in it, or something in it
-                               changed while it was being checked; the copy is where it was
-        error: <why>       4   a step could not be done; the copy is back where it was, or <why> names
-                               the folder in quarantine that holds it (or what is left of it)
-  settle.py check KIT_HOME RECORD COPY REPO BASE       the same proof and nothing else: nothing is moved,
-        saved or deleted, and no process is looked for. Prints saved (0), unsaved: <why> (10) or error: <why> (4).
-  settle.py quarantined KIT_HOME [DIR...]              what a settle that was cut short left behind (below)
-  settle.py recover KIT_HOME [DIR...]                  put back what is whole, then print what is still there
-  settle.py busy COPY                                  for run_copy_busy: prints idle, busy: <why> or unknown: <why>
-        (a process is in COPY; it cannot be found out). Looks only; exit 0.
-  settle.py remove PARENT NAME                         delete the folder NAME in PARENT (links never followed,
-        modes changed only on folders that must be entered); for the kit's own run folders
-
-RECORD is the run folder with build.patch. COPY is the workspace, wherever it is. REPO and BASE are the
-source repo and the base commit, as the caller knows them from a place the agent could not write.
-
-What settle does, in this order, stopping at the first thing that fails:
-
- 1. Looks for a process in the copy (lsof), then takes the copy aside: one rename, through an open
-    descriptor of its parent, into the private folder .settling next to it. A small record of what was
-    taken (name, device and inode, where from, which run) is written there first. After the move nothing
-    can reach the copy by its old name: a build still writing by path fails instead of changing what is
-    being judged. Then it looks for a process once more: one that entered before the move still shows.
-    Only a whole answer of lsof's counts (busy); anything else is "cannot tell", and the copy stays.
- 2. Notes what every folder of the copy looks like (retained.tree_seals), and proves the work is saved, on
-    the copy as it now sits:
-    - RECORD/build.patch is a plain file, read whole into a private copy that every later step uses, and
-      it applies to BASE of REPO;
-    - staging the copy again (run_build_patch_fresh, with the repo's own files taken from BASE) gives a
-      patch that is byte for byte the same, and no submodule entry differs from BASE (a patch is made
-      with submodules ignored and cannot hold that);
-    - nothing outside the copy lives on its .git (no linked worktree), and the .git holds no work of its
-      own that would go with it:
-        a stash, or a commit that only another branch or ref reaches: unsaved, a person should look;
-        content in the index that neither HEAD nor the working tree has at that path (staged, then
-        changed or removed): unsaved;
-        commits on HEAD's own history beyond BASE (and whatever else a ref holds that BASE does not reach:
-        a tag on a blob, say): saved in step 3. They are fine because they are saved.
-      Commits that only a reflog or ORIG_HEAD still knows (amended or reset away) are history the agent
-      gave up: they are not kept and not saved. That is the rule, and it is deliberate.
- 3. Saves what the patch cannot hold into the record (lib/workspace_files.py), all of it or nothing: the
-    leftover files into a folder of this copy's own (RECORD/leftovers, RECORD/leftovers-2, ...: an
-    earlier save of another copy of the same run is never touched), and the commits of step 2 as a git
-    bundle beside it (<folder>-commits.bundle), made from the copy's .git with no transport and no hook,
-    then fetched into a clone of REPO and compared object for object with what the copy holds. When the
-    files and the bundle do not all fit the budget, or one cannot be saved: unsaved. Then it looks at
-    build.patch once more (it must still be the bytes that were checked) and at every folder of the copy
-    once more: anything added, removed or written since step 2 began means the proof is no longer about
-    this copy, and that something is still at work in it (busy, and back it goes).
- 4. Writes down that deleting begins, and deletes the copy from quarantine (retained.delete_tree: through
-    descriptors, links never followed, no file's mode touched, no other file system entered). Only what was
-    seen in step 3 is deleted: a folder that no longer looks as it did, or an entry that appeared since,
-    stops the deletion right there.
-
-Any failure in steps 1 to 3 puts the copy back under its old name; so does being told to stop (TERM, INT,
-HUP), which is acted on between steps. Putting back never replaces anything (rename_noreplace): when
-that name has been taken meanwhile the copy stays in quarantine, and the result line says where. Nothing
-is deleted before step 4. When step 4 itself cannot finish, what is left stays in quarantine and the
-result line says where.
-
-A settle that is killed leaves the copy in .settling with its record. Nothing treats that as garbage:
-  - the next settle next to it, and `recover`, put the copy back under its old name when the record is
-    whole, the folder is the one the record names (device and inode), no settle still holds it (each holds
-    a kernel lock on its record for as long as it lives), deleting had not begun, and the name is free.
-    Nothing is deleted on the strength of an earlier proof: a copy that was proven and not yet deleted is
-    whole, goes back, and is proven again by whoever settles it next;
-  - a copy whose deletion had begun cannot be proven any more (it may not be whole). It is never put
-    back and never deleted the rest of the way by itself: it is listed as partial until a person deletes
-    it by hand or, for a kept copy, with kit-retained prune (finish, below);
-  - everything else stays and is listed too. One line each, tab separated:
-        STATE  PATH  WAS  RECORD  SINCE  WHY
-    STATE: settling (a settle is at work on it), stranded (taken, whole, not put back yet: its old name
-    is taken), partial (deleting it was cut short) or unknown (no usable record, or not the folder the
-    record names: needs a person). WAS is the path it was taken from, SINCE epoch seconds, `-` when unknown.
-A run folder that holds anything in .settling still has a copy: it must not be deleted as a finished record.
-
-Python 3.9, standard library only.
+"""Prove that a build copy's work is saved, then delete that very copy.
+settle KIT_HOME RECORD COPY REPO BASE: deleted (0), unsaved (10), busy (11), error (4).
+check takes the same arguments without moving, saving or deleting: saved (0), unsaved (10), error (4).
+quarantined|recover KIT_HOME [DIR...] report or recover through quarantine.
+busy COPY reports idle, busy or unknown for this user's processes; remove PARENT NAME deletes
+kit disposable folders. Settle checks processes before and after taking the copy aside;
+builders add no second process check. Unknown keeps. --check does not query processes.
+The proof checks build.patch against BASE, stages the copy again and compares patch bytes, refuses
+unsaved index/ref/stash/submodule work, and saves leftover files and commits. Tree seals before and
+after the proof must match, except for contents of identity-bound skipped folders. The exact base
+is fetched by id when needed, even on no branch. Leftovers and their folders are fsynced before
+deletion. Only that proof's seal permits automatic deletion. Reflog-only and
+ORIG_HEAD history is deliberately not saved. Signals are acted on between steps; any failure before
+deletion puts the whole copy back through quarantine's atomic no-replace move (Python 3.9, stdlib only).
 """
 import sys
 sys.dont_write_bytecode = True   # before the kit's own modules are loaded: nothing is written beside them
 
 import errno
-import fcntl
+from functools import partial
 import hashlib
-import json
 import os
 import re
-import secrets
 import shutil
 import signal
 import stat
 import subprocess
 import tempfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import retained
+import quarantine
+import in_use
+import safe_fs
 import workspace_files
+import hardened_git
 
-NOFOLLOW_DIR = retained.NOFOLLOW_DIR
+NOFOLLOW_DIR = safe_fs.NOFOLLOW_DIR
 EXPORT_SH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'export.sh')
-QUARANTINE = '.settling'
-RECORD_SUFFIX, DELETING_SUFFIX, TEMP_PREFIX = '.json', '.deleting', '.tmp.'
-PROVED_SUFFIX = '.proved'   # what an earlier version wrote before it deleted: deleting may have begun
-RECORD_LIMIT = 1 << 16
 EXIT = {'deleted': 0, 'saved': 0, 'unsaved': 10, 'busy': 11, 'error': 4}
 MATCH_LOST = 'the copy no longer matches build.patch (staging it again gives a different patch, or fails)'
 GIT_UNREAD = "the copy's .git cannot be read, so it cannot be shown to hold no work of its own"
-# No transport may run while the copy's own .git is read: a missing object in a "partial clone" would
-# otherwise be fetched from whatever its config names as the remote, and that can be a command.
-NO_TRANSPORT = ['-c', 'protocol.allow=never'] + [arg for name in ('ext', 'fd', 'file', 'ftp', 'ftps', 'git', 'http', 'https', 'ssh')
-                                                 for arg in ('-c', 'protocol.%s.allow=never' % name)]
-READ_ONLY_GIT = {'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1', 'GIT_TERMINAL_PROMPT': '0'}
-# The longest one question to the copy's own .git may take. Its config can name a file for git to read
-# (include.path), and that file can be a pipe nobody writes to: without a limit the end of a run would wait
-# for ever. A question that is not answered in time is a .git that cannot be read. Writing the bundle of a
-# copy's commits is the one that can honestly take long.
+# Limits for questions to the copy's .git: an include may name a pipe. Bundle creation gets longer.
+# hardened_git kills the whole process group when a question times out.
 COPY_GIT_SECONDS, COPY_BUNDLE_SECONDS = 120, 900
 EMPTY_BLOBS = ('e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813')
 
 
 class Unsaved(Exception):
     """The work in the copy is not shown to be in the patch (the proof failed, or could not be made)."""
-
-
-class Trouble(Exception):
-    """A step of settle itself could not be done."""
 
 
 class BusyNow(Exception):
@@ -180,11 +92,12 @@ def stop_check():
 def run(argv, env=None, limit=None):
     """Run a program in a process group of its own and wait for it: (status, stdout, stderr). Stopped when
     this process was told to stop before or while it ran (the program is then stopped too). LIMIT: seconds
-    it may take; after that its whole group is killed, and the status is that of a killed program."""
+    it may take; after that its whole group is killed and status 124 reports the timeout."""
     stop_check()
     proc = subprocess.Popen(argv, cwd='/', env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
     RUNNING.append(proc.pid)
+    timed_out = False
     try:
         if STOP:   # a signal between the check and the list: the handler did not see this program
             try:
@@ -199,96 +112,24 @@ def run(argv, env=None, limit=None):
             except OSError:
                 pass
             out, err = proc.communicate()
+            err += ('\n%s timed out after %s seconds' % (os.path.basename(argv[0]), limit)).encode()
+            timed_out = True
     finally:
         RUNNING.remove(proc.pid)
     stop_check()
-    return proc.returncode, out, err
+    return 124 if timed_out else proc.returncode, out, err
 
 
-def git(args, env=None, limit=None):
-    """git with nothing from the host (workspace_files.git_command), as a finished (status, stdout)."""
-    argv, safe_env = workspace_files.git_command(args, env)
-    try:
-        code, out, _ = run(argv, safe_env, limit)
-    except OSError:
-        return 127, b''
-    return code, out
+def git(args, limit=None):
+    done = hardened_git.inspect(None, args, timeout=limit, runner=run)
+    return done.returncode, done.stdout
 
 
-def git_ok(args, env=None):
-    return git(args, env)[0] == 0
+def git_ok(args):
+    return git(args)[0] == 0
 
 
-def busy(path):
-    """('idle', '') when no process has its working folder or an open file in the folder PATH; ('busy', why)
-    when one has; ('unknown', why) when that cannot be shown. Only a whole answer of lsof's is an answer
-    (review 3, finding 9), and what a whole answer looks like is what the real lsof does (pinned in
-    tests/test_settle.sh): with nothing open in the folder it exits 1 and prints nothing at all; with
-    something open it exits 0 and prints its table. So:
-      rows under the table's header: a process is there (busy, whatever else it said);
-      exit 1, nothing on either output: nobody is there. So is exit 0 with a table that holds only this
-      process itself;
-      everything else is "cannot tell": any other exit status (an lsof that was killed, a silent exit 2),
-      anything on its error output (a folder of the copy it could not open hides the files open in it; a
-      warning about some other place means the listing may not be whole), output that is not its table."""
-    exe = shutil.which('lsof') or ('/usr/sbin/lsof' if os.access('/usr/sbin/lsof', os.X_OK) else '')
-    if not exe:
-        return 'unknown', 'lsof is not available to show that no process is still in it'
-    try:
-        code, out, err = run([exe, '+D', path], dict(os.environ))
-    except OSError:
-        return 'unknown', 'lsof could not be run, so it cannot be shown that no process is still in it'
-    lines = out.decode('utf-8', 'replace').splitlines()
-    table = bool(lines) and lines[0].startswith('COMMAND')
-    rows = [row for row in (line.split() for line in lines[1:]) if len(row) >= 2 and row[1] != str(os.getpid())]
-    if table and rows:
-        return 'busy', 'a process still has its working directory or an open file in it: %s pid %s' % (rows[0][0], rows[0][1])
-    if not err.strip() and ((code == 1 and not lines) or (code == 0 and table)):
-        return 'idle', ''
-    return 'unknown', 'lsof failed (exit %d), so it cannot be shown that no process is still in it' % code
-
-
-def rename_noreplace(src, dst, src_dir_fd, dst_dir_fd):
-    """Rename SRC (in the folder SRC_DIR_FD) to DST (in DST_DIR_FD), only when nothing is at DST: the
-    system's own rename that looks and moves in one step (macOS renameatx_np with RENAME_EXCL, Linux
-    renameat2 with RENAME_NOREPLACE). FileExistsError when anything is there, an empty folder included,
-    and then nothing has moved (review 3, finding 12). Where the system or the file system has no such
-    call, it is a look and then a plain rename: between the two an empty folder that appears could still
-    be replaced (a file, or a folder with something in it, could not)."""
-    call = _noreplace_call()
-    if call is not None:
-        import ctypes
-        if call(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst)) == 0:
-            return
-        code = ctypes.get_errno()
-        if code not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
-            raise OSError(code, os.strerror(code), dst)
-    if lstat(dst, dst_dir_fd) is not None:
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst)
-    os.rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-
-
-_NOREPLACE = []
-
-
-def _noreplace_call():
-    """The C library's no-replace rename as call(from_fd, from, to_fd, to) -> 0 or -1, None when it has none."""
-    if not _NOREPLACE:
-        found = None
-        try:
-            import ctypes
-            libc = ctypes.CDLL(None, use_errno=True)
-            for name, flag in (('renameatx_np', 0x4), ('renameat2', 0x1)):   # RENAME_EXCL, RENAME_NOREPLACE
-                function = getattr(libc, name, None)
-                if function is not None:
-                    function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-                    function.restype = ctypes.c_int
-                    found = lambda a, b, c, d, function=function, flag=flag: function(a, b, c, d, flag)
-                    break
-        except (ImportError, OSError, AttributeError):
-            found = None
-        _NOREPLACE.append(found)
-    return _NOREPLACE[0]
+busy = partial(in_use.below, runner=run)  # preserve settle's signal handling for its child process
 
 
 # --- the proof ------------------------------------------------------------------------------------------
@@ -344,31 +185,45 @@ def patch_still(record, patch):
             pass
 
 
-def base_clone(repo, work):
-    """A throwaway clone of REPO in WORK, made once: nothing of the repo's own config, index or working
-    tree takes part in what is checked there. None when it cannot be made."""
+def base_clone(repo, base, work):
+    """A private clone with the exact base readable, including on reuse.
+
+    An unreferenced source commit is absent from a --no-local clone: fetch it
+    by id with the same hardened operation as staging, then verify again.
+    """
     clone = os.path.join(work, 'verify')
-    if os.path.isdir(clone):
-        return clone
-    # git_command denies transports by default; this explicit local copy needs only file transport.
-    return clone if git_ok(['-c', 'protocol.file.allow=always', 'clone', '--no-local', '--no-checkout', '--quiet', repo, clone]) else None
+    unavailable = Unsaved('the base commit is not available in %s' % repo)
+    if not os.path.isdir(clone):
+        done = hardened_git.clone_from(repo, clone, args=['--no-checkout', '--quiet'], runner=run)
+        if done.returncode != 0:
+            raise OSError('clone failed: %s' % one_line(done.stderr.decode(errors='replace') or 'exit %s' % done.returncode))
+    if not git_ok(['-C', clone, 'cat-file', '-e', base + '^{commit}']):
+        done = hardened_git.fetch_commit(repo, clone, base, runner=run)
+        if done.returncode != 0:
+            raise OSError('fetch failed: %s' % one_line(done.stderr.decode(errors='replace') or 'exit %s' % done.returncode))
+    if not git_ok(['-C', clone, 'cat-file', '-e', base + '^{commit}']):
+        raise unavailable
+    return clone
 
 
 def patch_applies(repo, base, patch, work):
     """True when PATCH applies to BASE of REPO, checked in the throwaway clone."""
-    clone = base_clone(repo, work)
+    clone = base_clone(repo, base, work)
     return (clone is not None and git_ok(['-C', clone, 'read-tree', base])
             and git_ok(['-C', clone, 'apply', '--cached', '--check', patch]))
 
 
-def staged_again(kit_home, record, copy, repo, base, out):
+def staged_again(kit_home, record, copy, repo, base, out, skipped=()):
     """Stage the copy again, exactly as a build's patch is made (the one implementation, in export.sh), into
     OUT. True when that worked. Unsaved when a submodule entry differs from BASE: the staging says so in a
     file of its own, because the patch, made with submodules ignored, never would (review 3, finding 7)."""
-    script = '. "$1"; run_build_patch_fresh "$2" "$3" "$4" "$5" "$6" "$7"'
+    script = '. "$1"; run_build_patch_fresh "$2" "$3" "$4" "$5" "$6" "$7" "$8"'
     env = dict(os.environ, ROUTING_KIT_HOME=kit_home)
     gitlinks = out + '.gitlinks'
-    code, _, _ = run([shutil.which('bash') or '/bin/bash', '-c', script, '_', EXPORT_SH, copy, repo, base, out, record, gitlinks], env=env)
+    skip_file = out + '.skip'
+    with open(skip_file, 'wb') as listed:
+        listed.write(b''.join(os.fsencode(rel) + b'\0' for rel in skipped))
+    code, _, _ = run([shutil.which('bash') or '/bin/bash', '-c', script, '_', EXPORT_SH, copy, repo, base, out, record, gitlinks, skip_file], env=env)
     try:
         with open(gitlinks, 'rb') as listed:
             differs = one_line(listed.read(4096).decode('utf-8', 'replace'))
@@ -417,10 +272,8 @@ def stalls_git(copy):
 
 
 def copy_git(copy):
-    """ask(*args) -> (status, stdout): git on the copy's own .git, read with git's safe settings and with
-    every transport switched off. Nothing is written, nothing the copy's config names is run, and no
-    question may take longer than COPY_GIT_SECONDS (a `bundle` COPY_BUNDLE_SECONDS)."""
-    return lambda *args: git(NO_TRANSPORT + ['--git-dir', os.path.join(copy, '.git')] + list(args), READ_ONLY_GIT,
+    """(status, stdout) from the copy, transport denied; bundles get the longer time limit."""
+    return lambda *args: git(['--git-dir', os.path.join(copy, '.git')] + list(args),
                              COPY_BUNDLE_SECONDS if args[:1] == ('bundle',) else COPY_GIT_SECONDS)
 
 
@@ -582,7 +435,7 @@ def commits_beyond(copy, repo, base, work):
     bundle = os.path.join(work, 'commits.bundle')
     if ask('bundle', 'create', bundle, '--all', 'HEAD', '--not', base)[0] != 0 or os.path.islink(bundle) or not os.path.isfile(bundle):
         raise failed
-    clone = base_clone(repo, work)
+    clone = base_clone(repo, base, work)
     if clone is None or not git_ok(['-C', clone, 'bundle', 'verify', bundle]):
         raise failed
     code, out = git(['-C', clone, 'bundle', 'list-heads', bundle])
@@ -592,7 +445,7 @@ def commits_beyond(copy, repo, base, work):
     if any(line.split(None, 1)[1:] == ['HEAD'] for line in out.decode('utf-8', 'replace').splitlines()):
         refs.append('+HEAD:refs/kit-copy/HEAD')
     # The bundle is a local file just written in our private verification folder.
-    if not git_ok(['-c', 'protocol.file.allow=always', '-C', clone, 'fetch', '--quiet', '--no-tags', bundle] + refs):
+    if hardened_git.fetch_commit(bundle, clone, refs, runner=run).returncode != 0:
         raise failed
     code, out = git(['-C', clone, 'rev-list', '--objects', '--glob=refs/kit-copy/', '--not', base, '--'])
     if code != 0 or object_ids(out) != wanted:
@@ -600,17 +453,20 @@ def commits_beyond(copy, repo, base, work):
     return bundle, count
 
 
-def prove(kit_home, record, copy, repo, base, work):
+def prove(kit_home, record, copy, repo, base, work, skipped=None):
     """Unsaved unless the work in the folder COPY is in RECORD/build.patch. Returns the private copy of the
     patch that was checked (in WORK), for patch_still."""
     if not repo or not os.path.isdir(repo) or not re.fullmatch(r'[0-9A-Fa-f]{7,64}', base or ''):
         raise Unsaved('build.patch cannot be checked (no repo or base commit)')
     patch = os.path.join(work, 'build.patch')
     copy_patch(record, patch)
+    clone = base_clone(repo, base, work)   # empty patches and their commit bundles need the base too
+    if skipped is None:
+        skipped = workspace_files.regen_dirs(copy, workspace_files.base_paths(clone, base))
     if os.path.getsize(patch) and not patch_applies(repo, base, patch, work):
         raise Unsaved('build.patch does not apply to the base commit')
     again = os.path.join(work, 'again.patch')
-    if not staged_again(kit_home, record, copy, repo, base, again) or not same_bytes(patch, again):
+    if not staged_again(kit_home, record, copy, repo, base, again, skipped) or not same_bytes(patch, again):
         raise Unsaved(MATCH_LOST)
     no_work_in_git(copy, base)
     return patch
@@ -626,406 +482,19 @@ class Work:
         try:
             self.path = tempfile.mkdtemp(prefix='settle-', dir=self.kit_home)
         except OSError as error:
-            raise Trouble('no scratch folder could be made in %s (%s)' % (self.kit_home, error.strerror))
+            raise quarantine.Trouble('no scratch folder could be made in %s (%s)' % (self.kit_home, error.strerror))
         return self.path
 
     def __exit__(self, *exc):
         try:
             fd = os.open(self.kit_home, os.O_RDONLY | os.O_DIRECTORY)
             try:
-                retained.delete_tree(fd, os.path.basename(self.path), True)
+                safe_fs.delete_disposable(fd, os.path.basename(self.path), True)
             finally:
                 os.close(fd)
         except OSError:
             pass
         return False
-
-
-# --- quarantine ------------------------------------------------------------------------------------------
-
-def same_folder(one, other):
-    return stat.S_ISDIR(one.st_mode) and (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
-
-
-def lstat(name, dir_fd):
-    try:
-        return os.lstat(name, dir_fd=dir_fd)
-    except FileNotFoundError:
-        return None
-
-
-def forget(dir_fd, *names):
-    for name in names:
-        try:
-            os.unlink(name, dir_fd=dir_fd)
-        except OSError:
-            pass
-
-
-def open_quarantine(parent_fd, create):
-    """The private folder .settling in the folder PARENT_FD, as a descriptor; None when it is not there and
-    is not to be made. A link or a file in its place, or a folder that is not this user's, is refused."""
-    if create:
-        try:
-            os.mkdir(QUARANTINE, 0o700, dir_fd=parent_fd)
-        except FileExistsError:
-            pass
-    try:
-        fd = os.open(QUARANTINE, NOFOLLOW_DIR, dir_fd=parent_fd)
-    except FileNotFoundError:
-        if create:
-            raise
-        return None
-    try:
-        if os.fstat(fd).st_uid != os.geteuid():
-            raise OSError('%s is not this user\'s folder' % QUARANTINE)
-        if create:
-            os.fchmod(fd, 0o700)
-    except OSError:
-        os.close(fd)
-        raise
-    return fd
-
-
-class Taken:
-    """A copy taken aside. Made by taking it; ended by put_back or delete."""
-
-    def __init__(self, parent_fd, parent_path, name, record, repo, base):
-        self.parent_fd, self.name, self.lock_fd, self.q_fd = parent_fd, name, None, None
-        self.origin, self.deleting = os.path.join(parent_path, name), False
-        self.seen = lstat(name, parent_fd)
-        if self.seen is None or not stat.S_ISDIR(self.seen.st_mode):
-            raise Trouble('no copy at %s (a folder is expected there)' % os.path.join(parent_path, name))
-        self.entry = '%s.%d.%s' % (name[:120], os.getpid(), secrets.token_hex(4))
-        self.path = os.path.join(parent_path, QUARANTINE, self.entry)
-        fields = {'v': 1, 'name': name, 'dev': self.seen.st_dev, 'ino': self.seen.st_ino, 'pid': os.getpid(),
-                  'at': int(time.time()), 'copy': self.origin, 'record': record,
-                  'repo': repo, 'base': base}
-        for attempt in (1, 2):   # a settle that ends next to this one takes the empty folder away: once more
-            try:
-                self.q_fd = open_quarantine(parent_fd, True)
-                self.write_record(fields)
-                break
-            except OSError as error:
-                self.release()
-                if attempt == 2:
-                    try:
-                        os.rmdir(QUARANTINE, dir_fd=parent_fd)   # only when it is empty
-                    except OSError:
-                        pass
-                    raise Trouble('the quarantine folder %s could not be used (%s)' % (
-                        os.path.join(parent_path, QUARANTINE), error.strerror or error))
-        try:
-            rename_noreplace(name, self.entry, parent_fd, self.q_fd)
-        except OSError as error:
-            self.drop_record()
-            raise Trouble('the copy could not be taken aside (%s)' % (error.strerror or error))
-        try:
-            self.check_same()
-        except Trouble as error:
-            # What came along is not the folder that was named: back with it, whatever it is.
-            if not self.put_back():
-                raise Trouble('%s; what was taken is in %s' % (error, self.path))
-            raise
-
-    def write_record(self, fields):
-        """The record of what is taken, written and locked under a name of its own, made durable, and only
-        then given its real name: whoever finds it under that name finds it whole and locked."""
-        temp = TEMP_PREFIX + self.entry + RECORD_SUFFIX
-        self.lock_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.q_fd)
-        try:
-            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            os.write(self.lock_fd, (json.dumps(fields, sort_keys=True) + '\n').encode())
-            os.fsync(self.lock_fd)
-            os.rename(temp, self.entry + RECORD_SUFFIX, src_dir_fd=self.q_fd, dst_dir_fd=self.q_fd)
-            os.fsync(self.q_fd)
-        except OSError:
-            forget(self.q_fd, temp)
-            raise
-
-    def release(self):
-        """Let go of the quarantine folder (and of the lock on the record) without changing what is in it."""
-        for fd in (self.lock_fd, self.q_fd):
-            if fd is not None:
-                os.close(fd)
-        self.lock_fd = self.q_fd = None
-
-    def drop_record(self):
-        """The copy is no longer in quarantine: its record goes, and the folder too when it is empty."""
-        forget(self.q_fd, self.entry + RECORD_SUFFIX, self.entry + DELETING_SUFFIX)
-        self.release()
-        try:
-            os.rmdir(QUARANTINE, dir_fd=self.parent_fd)
-        except OSError:
-            pass
-
-    def check_same(self):
-        """Trouble unless the folder in quarantine, by descriptor and by its path, is the one that was taken."""
-        try:
-            held, by_path = os.lstat(self.entry, dir_fd=self.q_fd), os.lstat(self.path)
-        except OSError:
-            held = by_path = None
-        if held is None or not same_folder(held, self.seen) or not same_folder(by_path, self.seen):
-            raise Trouble('the copy was replaced by something else while it was being settled')
-
-    def put_back(self):
-        """Move the copy back under its old name, which never replaces anything: when that name is taken, by
-        whatever, or the move fails, this returns False and the copy stays where it is, with its record, for
-        `recover` and for a person."""
-        try:
-            rename_noreplace(self.entry, self.name, self.q_fd, self.parent_fd)
-        except OSError:
-            self.release()
-            return False
-        self.drop_record()
-        return True
-
-    def mark_deleting(self):
-        """Write down, durably, that deleting this copy begins: from here on nobody may take what is in
-        quarantine for a whole copy (it is never put back), and nobody finishes the deletion by itself
-        either, because what was proven was the whole copy and may not be true of what is left. OSError
-        when it cannot be written: nothing was deleted, and the copy can still go back."""
-        self.check_same()
-        try:
-            os.close(os.open(self.entry + DELETING_SUFFIX, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.q_fd))
-            os.fsync(self.q_fd)
-        except OSError:
-            forget(self.q_fd, self.entry + DELETING_SUFFIX)
-            raise
-        self.deleting = True
-
-    def delete(self, expect=None):
-        """Delete the copy. EXPECT (retained.tree_seals from the last look at it): only what was seen then
-        is deleted (retained.delete_tree). OSError when it does not finish: what is left stays in
-        quarantine, recorded as partial."""
-        try:
-            if not self.deleting:
-                self.mark_deleting()
-            retained.delete_tree(self.q_fd, self.entry, expect=expect)
-        except Trouble as error:
-            self.release()
-            raise OSError(errno.ESTALE, str(error))
-        except OSError:
-            self.release()
-            raise
-        self.drop_record()
-
-
-def read_record(q_fd, entry):
-    """(fields, descriptor) for the record of ENTRY. Fields: 'held' when a settle holds the record (it is at
-    work on the copy), None when the record is missing, not a plain file, too long, or not what settle
-    writes; else the dict. The descriptor (None when there is none) holds the record's lock: close it."""
-    try:
-        fd = os.open(entry + RECORD_SUFFIX, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=q_fd)
-    except OSError:
-        return None, None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        return 'held', None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None, fd
-        text = os.read(fd, RECORD_LIMIT + 1)
-        if len(text) > RECORD_LIMIT:   # a read that hit the limit is not a whole record
-            return None, fd
-        value = json.loads(text.decode('utf-8'))
-    except (OSError, ValueError):
-        return None, fd
-    name = value.get('name') if isinstance(value, dict) else None
-    if (isinstance(name, str) and name not in ('', '.', '..') and '/' not in name and '\0' not in name
-            and all(type(value.get(key)) is int for key in ('dev', 'ino'))):
-        return value, fd
-    return None, fd
-
-
-def entry_of(q_fd, name):
-    """The quarantine entry that the note NAME belongs to; None when NAME is not one of settle's notes (a
-    record, a mark that deleting began, a record being written: plain files with those names)."""
-    st = lstat(name, q_fd)
-    if st is None or not stat.S_ISREG(st.st_mode):
-        return None
-    if name.startswith(TEMP_PREFIX) and name.endswith(RECORD_SUFFIX):
-        return name[len(TEMP_PREFIX):-len(RECORD_SUFFIX)]
-    for suffix in (RECORD_SUFFIX, DELETING_SUFFIX, PROVED_SUFFIX):
-        if name.endswith(suffix):
-            return name[:-len(suffix)]
-    return None
-
-
-def sweep_note(q_fd, name, entry):
-    """A note with no folder beside it is what a settle left that ended, or that died before the move. It
-    goes unless a settle still holds the record of its entry (one that is about to move its copy in, or has
-    just deleted it), or the note itself."""
-    for held in (entry + RECORD_SUFFIX, name):
-        try:
-            fd = os.open(held, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=q_fd)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return
-        finally:
-            os.close(fd)
-    if lstat(entry, q_fd) is None:
-        forget(q_fd, name)
-
-
-def look(parent_path, act):
-    """What is in the quarantine folder of PARENT_PATH: a list of (state, path, was, record, since, why).
-    With ACT, first put back what is whole and can be put back; nothing is ever deleted here. Raises
-    OSError when the place cannot be read."""
-    try:
-        parent_fd = os.open(parent_path, NOFOLLOW_DIR)
-    except FileNotFoundError:
-        return []
-    try:
-        q_fd = open_quarantine(parent_fd, False)
-        if q_fd is None:
-            return []
-        try:
-            rows = []
-            for name in sorted(os.listdir(q_fd)):
-                entry = entry_of(q_fd, name)
-                if entry is None:
-                    row = look_at(parent_fd, parent_path, q_fd, name, act)
-                    if row is not None:
-                        rows.append(row)
-                elif act and lstat(entry, q_fd) is None:
-                    sweep_note(q_fd, name, entry)
-            return rows
-        finally:
-            os.close(q_fd)
-            if act:
-                try:
-                    os.rmdir(QUARANTINE, dir_fd=parent_fd)
-                except OSError:
-                    pass
-    finally:
-        os.close(parent_fd)
-
-
-def cut_short(q_fd, name):
-    """True when deleting the entry NAME had begun (or, for what an earlier version left, may have)."""
-    return lstat(name + DELETING_SUFFIX, q_fd) is not None or lstat(name + PROVED_SUFFIX, q_fd) is not None
-
-
-def look_at(parent_fd, parent_path, q_fd, name, act):
-    """One entry of a quarantine folder: its row, or None when ACT put it back."""
-    path = os.path.join(parent_path, QUARANTINE, name)
-    st = lstat(name, q_fd)
-    if st is None:
-        return None
-    fields, fd = read_record(q_fd, name)
-    try:
-        if fields == 'held':
-            return ('settling', path, '-', '-', '-', 'a settle is at work on it')
-        if fields is None:
-            return ('unknown', path, '-', '-', '-', 'no usable record of what it is: it needs a look')
-        was, record = one_line(fields.get('copy') or '-'), one_line(fields.get('record') or '-')
-        since = str(fields['at']) if type(fields.get('at')) is int else '-'
-        if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (fields['dev'], fields['ino']):
-            return ('unknown', path, was, record, since, 'it is not the folder its record names: it needs a look')
-        if cut_short(q_fd, name):
-            return ('partial', path, was, record, since, 'deleting it was cut short: what is left may not be a whole copy, and '
-                    'nothing puts it back or deletes it by itself (look at it, then delete it by hand or with kit-retained prune)')
-        if not act:
-            taken = lstat(fields['name'], parent_fd) is not None
-            return ('stranded', path, was, record, since, 'a settle was cut short, and its old name is taken' if taken
-                    else 'a settle was cut short; the next settle or recover puts it back')
-        try:
-            rename_noreplace(name, fields['name'], q_fd, parent_fd)
-        except FileExistsError:
-            return ('stranded', path, was, record, since, 'a settle was cut short, and its old name is taken')
-        except OSError as error:
-            return ('stranded', path, was, record, since, 'a settle was cut short; it could not be put back (%s)' % (error.strerror or error))
-        forget(q_fd, name + RECORD_SUFFIX)
-        return None
-    finally:
-        if fd is not None:
-            os.close(fd)
-
-
-def finish(parent_path, path):
-    """Delete what is left of the copy at PATH, in the quarantine folder of PARENT_PATH, whose deletion was
-    cut short. Nothing calls this by itself: it is for a person's own command (kit-retained prune). The same
-    care as everywhere: the entry must be the folder its record names, deleting must have begun, and no
-    settle may hold it. Returns '' when it is gone, else why it was left."""
-    name = os.path.basename(path)
-    if name in ('', '.', '..') or os.path.join(parent_path, QUARANTINE, name) != path:
-        return 'it is not in the quarantine folder of %s' % parent_path
-    try:
-        parent_fd = os.open(parent_path, NOFOLLOW_DIR)
-    except OSError as error:
-        return one_line(error.strerror or error)
-    try:
-        try:
-            q_fd = open_quarantine(parent_fd, False)
-        except OSError as error:
-            return one_line(error.strerror or error)
-        if q_fd is None:
-            return 'it is not there any more'
-        try:
-            st = lstat(name, q_fd)
-            fields, fd = read_record(q_fd, name)
-            try:
-                if st is None:
-                    return 'it is not there any more'
-                if fields == 'held':
-                    return 'a settle is at work on it'
-                if fields is None or not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (fields['dev'], fields['ino']):
-                    return 'it is not the folder its record names'
-                if not cut_short(q_fd, name):
-                    return 'deleting it had not begun: it is a whole copy'
-                try:
-                    retained.delete_tree(q_fd, name)
-                except OSError as error:
-                    return one_line(error.strerror or error)
-                forget(q_fd, name + RECORD_SUFFIX, name + DELETING_SUFFIX, name + PROVED_SUFFIX)
-                return ''
-            finally:
-                if fd is not None:
-                    os.close(fd)
-        finally:
-            os.close(q_fd)
-            try:
-                os.rmdir(QUARANTINE, dir_fd=parent_fd)
-            except OSError:
-                pass
-    finally:
-        os.close(parent_fd)
-
-
-def places(kit_home, given):
-    """The folders whose quarantine is looked at: those given, or every place the kit keeps a copy."""
-    if given:
-        return [os.path.abspath(path) for path in given]
-    found = [os.path.join(kit_home, 'retained')]
-    runs = os.path.join(kit_home, 'runs')
-    try:
-        found += [os.path.join(runs, name) for name in sorted(os.listdir(runs))
-                  if not os.path.islink(os.path.join(runs, name)) and os.path.isdir(os.path.join(runs, name))]
-    except OSError:
-        pass
-    return found
-
-
-def report(kit_home, given, act):
-    failed = 0
-    for place in places(kit_home, given):
-        try:
-            rows = look(place, act)
-        except OSError as error:
-            print('kit-settle: %s could not be looked at: %s' % (place, error), file=sys.stderr)
-            failed = 1
-            continue
-        for row in rows:
-            print('\t'.join(row))
-    return 4 if failed else 0
 
 
 # --- settle ---------------------------------------------------------------------------------------------
@@ -1040,44 +509,49 @@ def check(kit_home, record, copy, repo, base):
             patch_still(record, prove(kit_home, record, copy, repo, base, work))
     except Unsaved as error:
         return 'unsaved', str(error)
-    except (Trouble, Stopped, OSError) as error:
+    except (quarantine.Trouble, Stopped, OSError) as error:
         return 'error', one_line(error)
     return 'saved', ''
 
 
-def seals_of(taken):
-    """retained.tree_seals of a copy that is taken aside. Unsaved when a folder in it is on another file
+def seals_of(taken, skipped):
+    """safe_fs.tree_seals of a copy that is taken aside. Unsaved when a folder in it is on another file
     system (a mount point: never entered, so nothing in it is checked, saved or deleted, and the copy stays
-    whole); Trouble when it cannot be read all the way down."""
+    whole); quarantine.Trouble when it cannot be read all the way down."""
     try:
-        return retained.tree_seals(taken.q_fd, taken.entry)
+        return safe_fs.tree_seals(taken.q_fd, taken.entry, skipped)
     except OSError as error:
         if error.errno == errno.EXDEV:
             raise Unsaved(one_line(error.strerror))
-        raise Trouble('the copy could not be read all the way down (%s)' % one_line(error.strerror or error))
+        raise quarantine.Trouble('the copy could not be read all the way down (%s)' % one_line(error.strerror or error))
 
 
 def judge(kit_home, record, taken, repo, base):
     """Steps 2 and 3 on a copy that is taken aside. Returns, when its work is proven to be in the patch and
-    what the patch cannot hold is saved, what the copy looked like at the last look (retained.tree_seals):
-    the only thing that may then be deleted. Raises BusyNow, Unsaved, Trouble or Stopped otherwise."""
+    what the patch cannot hold is saved, what the copy looked like at the last look (safe_fs.tree_seals):
+    the only thing that may then be deleted. Raises BusyNow, Unsaved, quarantine.Trouble or Stopped otherwise."""
     state, why = busy(taken.path)   # a process that got in before the move shows here; none can after it
     if state == 'busy':
         raise BusyNow(why)
     if state != 'idle':
-        raise Trouble(why)
-    before = seals_of(taken)
+        raise quarantine.Trouble(why)
     with Work(kit_home) as work:
-        patch = prove(kit_home, record, taken.path, repo, base, work)
+        clone = base_clone(repo, base, work)
+        exported = workspace_files.base_paths(clone, base)
+        skipped = {rel: safe_fs.folder_identity(os.lstat(os.path.join(taken.path, rel)))
+                   for rel in workspace_files.regen_dirs(taken.path, exported)}
+        taken.skipped = skipped
+        before = seals_of(taken, skipped)
+        patch = prove(kit_home, record, taken.path, repo, base, work, skipped)
         taken.check_same()
         commits = commits_beyond(taken.path, repo, base, work)
         try:
-            workspace_files.save_leftovers(record, taken.path, workspace_files.base_paths(repo, base),
-                                           commits=commits, origin=taken.origin, waiting=stop_check)
+            workspace_files.save_leftovers(record, taken.path, exported,
+                                           commits=commits, origin=taken.origin, waiting=stop_check, skipped=skipped)
         except workspace_files.Unsavable as error:
             raise Unsaved(one_line(error))
         except (workspace_files.Unavailable, OSError) as error:
-            raise Trouble('its work is in build.patch, but its leftover files could not be saved: %s' % one_line(error))
+            raise quarantine.Trouble('its work is in build.patch, but its leftover files could not be saved: %s' % one_line(error))
         patch_still(record, patch)
         stop_check()
     # Everything above read the copy at some moment after `before`. It was all about this copy as it is now
@@ -1085,8 +559,8 @@ def judge(kit_home, record, taken, repo, base):
     # of the copy is looked at (lstat) twice more, as often as lsof does. A change means something is still
     # at work in the copy, seen or not: that is "busy" (try again later), and the next settle judges the
     # copy as it then is.
-    after = seals_of(taken)
-    changed = retained.first_difference(before, after)
+    after = seals_of(taken, skipped)
+    changed = safe_fs.first_difference(before, after)
     if changed is not None:
         raise BusyNow('something in the copy changed while it was being checked (in %s), so a process may still be writing in it'
                       % ('its top folder' if changed == '.' else one_line(changed)))
@@ -1105,10 +579,10 @@ def settle(kit_home, record, copy, repo, base):
         return 'error', 'no copy at %s (%s)' % (copy, error.strerror)
     try:
         try:
-            left = look(parent_path, True)   # what an earlier settle here left: put back, so it can be settled now
+            left = quarantine.look(parent_path, True)   # what an earlier settle here left: put back, so it can be settled now
         except OSError:
             left = []
-        seen = lstat(name, parent_fd)
+        seen = quarantine.lstat(name, parent_fd)
         if seen is None or not stat.S_ISDIR(seen.st_mode):
             mine = ['%s (%s)' % (row[1], row[0]) for row in left if row[2] == copy]
             return 'error', 'no copy at %s (a folder is expected there)%s' % (
@@ -1117,8 +591,8 @@ def settle(kit_home, record, copy, repo, base):
             state, why = busy(copy)
             if state != 'idle':
                 return ('busy' if state == 'busy' else 'error'), why
-            taken = Taken(parent_fd, parent_path, name, record, repo, base)
-        except (Trouble, Stopped) as error:
+            taken = quarantine.Taken(parent_fd, parent_path, name, record, repo, base)
+        except (quarantine.Trouble, Stopped) as error:
             return 'error', str(error)
         try:
             seals = judge(kit_home, record, taken, repo, base)
@@ -1128,7 +602,7 @@ def settle(kit_home, record, copy, repo, base):
                 outcome = 'busy', str(error)
             elif isinstance(error, Unsaved):
                 outcome = 'unsaved', str(error)
-            elif isinstance(error, Trouble):
+            elif isinstance(error, quarantine.Trouble):
                 outcome = 'error', str(error)
             elif isinstance(error, Stopped):
                 outcome = 'error', '%s before the copy was shown to be saved' % error
@@ -1140,7 +614,7 @@ def settle(kit_home, record, copy, repo, base):
                 return 'error', '%s; it could not be put back under its old name, so the copy is in %s' % (outcome[1], taken.path)
             return outcome
         try:
-            taken.delete(seals)
+            taken.delete_sealed(seals, taken.skipped)
         except OSError as error:
             return 'error', 'its work is saved, but deleting it did not finish (%s); what is left is in %s' % (
                 one_line(error.strerror or error), taken.path)
@@ -1166,7 +640,7 @@ def main(argv):
         print('%s: %s' % (state, one_line(why)) if why else state)
         return EXIT[state]
     if command in ('quarantined', 'recover') and len(args) >= 1:
-        return report(args[0], args[1:], command == 'recover')
+        return quarantine.report(args[0], args[1:], command == 'recover')
     if command == 'busy' and len(args) == 1:
         try:
             state, why = busy(os.path.abspath(args[0]))
@@ -1178,7 +652,7 @@ def main(argv):
         try:
             fd = os.open(args[0], NOFOLLOW_DIR)
             try:
-                retained.delete_tree(fd, args[1], True)
+                safe_fs.delete_disposable(fd, args[1], True)
             finally:
                 os.close(fd)
         except OSError as error:

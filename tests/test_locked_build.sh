@@ -253,7 +253,7 @@ run_locked_build() {
       GATE_TEST_UPSTREAM_INSECURE=1 \
       ROUTING_KIT_KEEP_RUNS=1 \
       "$@" \
-      bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name "$name" --brief "$brief"
+      "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name "$name" --brief "$brief"
 }
 
 brief_dir=$(mktmp)
@@ -744,12 +744,12 @@ write_profile "$kit_home" true
 repo=$(mk_src_repo)
 out=$(env ROUTING_KIT_HOME="$kit_home" KIT_CLAUDE_BIN="$claude_link" KIT_KEYCHAIN_CMD="$keychain_hit" \
       PROVIDER_FOR_FAKE_KEYCHAIN="kimi" KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-      bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-item12a --brief "$BRIEF" --timeout 0 2>&1)
+      "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-item12a --brief "$BRIEF" --timeout 0 2>&1)
 code=$?
 assert_eq 2 "$code" "item 12: --timeout 0 exits 2"
 out=$(env ROUTING_KIT_HOME="$kit_home" KIT_CLAUDE_BIN="$claude_link" KIT_KEYCHAIN_CMD="$keychain_hit" \
       PROVIDER_FOR_FAKE_KEYCHAIN="kimi" KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-      bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-item12b --brief "$BRIEF" --timeout abc 2>&1)
+      "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-item12b --brief "$BRIEF" --timeout abc 2>&1)
 code=$?
 assert_eq 2 "$code" "item 12: --timeout abc exits 2"
 
@@ -763,7 +763,7 @@ out=$(
   cd "$repo_parent" && \
   env ROUTING_KIT_HOME="$kit_home" KIT_CLAUDE_BIN="$claude_link" KIT_KEYCHAIN_CMD="$keychain_hit" \
       PROVIDER_FOR_FAKE_KEYCHAIN="kimi" KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-      bash "$LOCKED_BUILD" --provider kimi --repo "$repo_base" --name run-item13 --brief "$BRIEF" 2>&1
+      "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$LOCKED_BUILD" --provider kimi --repo "$repo_base" --name run-item13 --brief "$BRIEF" 2>&1
 )
 code=$?
 assert_locked_build_ok "$code" "$out" "item 13: a relative --repo (resolved against the caller's cwd) still works"
@@ -816,7 +816,7 @@ out=$(env -u USER ROUTING_KIT_HOME="$kit_home" \
       PROVIDER_FOR_FAKE_KEYCHAIN="kimi" \
       KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" \
       GATE_TEST_UPSTREAM_INSECURE=1 \
-      bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-item15 --brief "$BRIEF" 2>&1)
+      "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-item15 --brief "$BRIEF" 2>&1)
 code=$?
 assert_locked_build_ok "$code" "$out" "item 15: locked-build still succeeds with no USER in the environment"
 assert_contains "$out" "CANARY SUMMARY" "item 15: the canaries still ran with no USER in the environment"
@@ -1037,7 +1037,7 @@ repo=$(mk_src_repo)
 sig_out=$(mktmp)/out.txt
 env ROUTING_KIT_HOME="$kit_home" KIT_CLAUDE_BIN="$hang_claude" KIT_KEYCHAIN_CMD="$keychain_hit" \
     PROVIDER_FOR_FAKE_KEYCHAIN="kimi" KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-    bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-clean-sig --brief "$BRIEF" --timeout 120 \
+    "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-clean-sig --brief "$BRIEF" --timeout 120 \
     >"$sig_out" 2>&1 &
 sig_pid=$!
 i=0
@@ -1096,7 +1096,7 @@ deaf_claude=$(mk_native_claude_ignores_term)
 sig_out=$(mktmp)/out.txt
 env ROUTING_KIT_HOME="$kit_home" KIT_CLAUDE_BIN="$deaf_claude" KIT_KEYCHAIN_CMD="$keychain_hit" \
     PROVIDER_FOR_FAKE_KEYCHAIN="kimi" KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-    bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-clean-deaf --brief "$BRIEF" --timeout 120 \
+    "$RK_TEST_ROOT/tests/with-timeout" 120 bash "$LOCKED_BUILD" --provider kimi --repo "$repo" --name run-clean-deaf --brief "$BRIEF" --timeout 120 \
     >"$sig_out" 2>&1 &
 sig_pid=$!
 i=0

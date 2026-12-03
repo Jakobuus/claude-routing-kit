@@ -19,8 +19,9 @@
 #   candidates   the direct children of a root, plus empty folders anywhere below it.
 #   kept if      the root's in_use_cmd lists it (the exact path, or a parent or child of it); anything
 #                inside it changed less than min_age minutes ago (default 30); a process has it open
-#                or has its working folder in it, or has any file open anywhere below it (every deleting
-#                command asks lsof +D just before it takes the item out, 20 seconds per item in a sweep);
+#                or has its working folder in it, or has any file open anywhere below it (in_use asks
+#                lsof +D about this user's processes just before taking an item out, 20 seconds per
+#                item in a sweep);
 #                or any of that cannot be told in time (lsof missing or slow, in_use_cmd failing):
 #                unknown means keep.
 #   safety       a path is resolved first and must sit strictly inside a registered root; links are
@@ -42,8 +43,10 @@
 #                Every folder whose mode must change so it can be emptied is changed through an open
 #                descriptor of that folder, never by path (one that cannot be opened is kept, with the
 #                reason). Deleting never enters another filesystem: a folder on a different device than the
-#                item's top folder (a mount point) is not entered, the item is kept, and what was already
+#                item's top folder, or a Linux bind mount with another mount id, is not entered.
+#                safe_fs owns that shared walk; the item is kept, and what was already
 #                removed stays removed (the log line says so).
+#                Restoring an item uses an atomic no-replace move; when unavailable it stays aside.
 #                Every change of the registry is one step under a lock (scratch-roots.json.lock), so writers
 #                never undo each other.
 #   refused      as a root: /, $HOME or a parent of it, system folders, a git checkout or worktree,

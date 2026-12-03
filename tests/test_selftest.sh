@@ -7,6 +7,11 @@
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 PLUGIN_ROOT="$REPO_ROOT/plugins/routing-kit"
 SELFTEST="$PLUGIN_ROOT/bin/kit-selftest"
+# A private copy keeps all real checks but selects free adjacent ports outside
+# bind(0)'s ephemeral range, so parallel tests cannot borrow its positive control.
+selftest_copy=$(mktmp)/kit-selftest
+/usr/bin/python3 -B "$REPO_ROOT/tests/canary_fixture.py" "$SELFTEST" "$selftest_copy" || exit 1
+SELFTEST=$selftest_copy
 
 # This file must pass on real macOS AND real Ubuntu (WSL2 reports uname as
 # Linux, so it rides the same path). The portable cases below (profile,
@@ -116,7 +121,7 @@ FAKE_UPSTREAM="http://127.0.0.1:1"
 
 # --- 1. profile invalid -> FAIL profile, exit 2 -----------------------------
 d=$(mktmp)
-out=$(env ROUTING_KIT_HOME="$d" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_contains "$out" "profile: FAIL:" "no profile at all reports a FAIL on the profile line"
 assert_eq 2 "$code" "no profile exits 2"
@@ -128,7 +133,7 @@ assert_eq 2 "$code" "no profile exits 2"
 # failure, and a SKIP must not turn a real Linux run into one either). -----
 d=$(mktmp)
 write_profile "$d" none false false
-out=$(env ROUTING_KIT_HOME="$d" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_eq 0 "$code" "claude-only profile, all real checks passing, exits 0"
 assert_contains "$out" "profile: ok" "profile check passes"
@@ -157,7 +162,7 @@ esac
 d=$(mktmp)
 write_profile "$d" plus false false
 codexbin=$(mk_fake_codex_ok)
-out=$(env ROUTING_KIT_HOME="$d" PATH="$codexbin:$PATH" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" PATH="$codexbin:$PATH" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_eq 0 "$code" "codex on with a working fake codex exits 0"
 assert_contains "$out" "codex: ok" "codex check passes with a working fake codex"
@@ -166,7 +171,7 @@ assert_contains "$out" "codex: ok" "codex check passes with a working fake codex
 d=$(mktmp)
 write_profile "$d" plus false false
 emptybin=$(mktmp)
-out=$(env ROUTING_KIT_HOME="$d" PATH="$emptybin:/usr/bin:/bin:/usr/sbin:/sbin" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" PATH="$emptybin:/usr/bin:/bin:/usr/sbin:/sbin" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_contains "$out" "codex: FAIL:" "codex check fails when codex is not on PATH"
 assert_contains "$out" "npm i -g @openai/codex" "the fix line tells the friend how to install codex"
@@ -176,7 +181,7 @@ assert_eq 3 "$code" "missing codex on PATH exits 3"
 d=$(mktmp)
 write_profile "$d" plus false false
 brokencodex=$(mk_fake_codex_broken)
-out=$(env ROUTING_KIT_HOME="$d" PATH="$brokencodex:$PATH" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" PATH="$brokencodex:$PATH" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_contains "$out" "codex: FAIL:" "codex check fails when codex --version fails"
 assert_eq 3 "$code" "broken codex exits 3"
@@ -185,7 +190,7 @@ assert_eq 3 "$code" "broken codex exits 3"
 d=$(mktmp)
 write_profile "$d" none true false
 julesbin=$(mk_fake_jules_ok)
-out=$(env ROUTING_KIT_HOME="$d" PATH="$julesbin:$PATH" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" PATH="$julesbin:$PATH" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_eq 0 "$code" "jules on with a working fake jules exits 0"
 assert_contains "$out" "jules: ok" "jules check passes with a working fake jules"
@@ -194,7 +199,7 @@ assert_contains "$out" "jules: ok" "jules check passes with a working fake jules
 d=$(mktmp)
 write_profile "$d" none true false
 emptybin=$(mktmp)
-out=$(env ROUTING_KIT_HOME="$d" PATH="$emptybin:/usr/bin:/bin:/usr/sbin:/sbin" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" PATH="$emptybin:/usr/bin:/bin:/usr/sbin:/sbin" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_contains "$out" "jules: FAIL:" "jules check fails when jules is not on PATH"
 assert_contains "$out" "npm install -g @google/jules" "the fix line tells the friend how to install jules"
@@ -204,7 +209,7 @@ assert_eq 3 "$code" "missing jules on PATH exits 3"
 d=$(mktmp)
 write_profile "$d" none true false
 brokenjules=$(mk_fake_jules_broken)
-out=$(env ROUTING_KIT_HOME="$d" PATH="$brokenjules:$PATH" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" PATH="$brokenjules:$PATH" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_contains "$out" "jules: FAIL:" "jules check fails when jules remote list fails"
 assert_eq 3 "$code" "broken jules exits 3"
@@ -222,7 +227,7 @@ claude_bin=$(mk_native_claude)
 keychain=$(mk_fake_keychain_hit)
 out=$(env ROUTING_KIT_HOME="$d" KIT_CLAUDE_BIN="$claude_bin" KIT_KEYCHAIN_CMD="$keychain" \
       KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-      "$SELFTEST" 2>&1)
+      "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_eq 0 "$code" "kimi on with every dependency faked exits 0"
 assert_contains "$out" "kimi: ok" "kimi check passes through a fully faked locked-build"
@@ -239,9 +244,10 @@ EOF
 chmod +x "$missbin/security"
 out=$(env ROUTING_KIT_HOME="$d" KIT_CLAUDE_BIN="$claude_bin" KIT_KEYCHAIN_CMD="$missbin/security" \
       KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-      "$SELFTEST" 2>&1)
+      "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_contains "$out" "kimi: FAIL:" "kimi check fails when the keychain has no key"
+[ "$code" -eq 3 ] || printf '%s\n' "$out" >&2
 assert_eq 3 "$code" "missing kimi key exits 3"
 
 # --- 11. every lane on and faked to succeed at once: exit 0 ------------------
@@ -254,7 +260,7 @@ keychain=$(mk_fake_keychain_hit)
 out=$(env ROUTING_KIT_HOME="$d" PATH="$codexbin:$julesbin:$PATH" \
       KIT_CLAUDE_BIN="$claude_bin" KIT_KEYCHAIN_CMD="$keychain" \
       KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
-      "$SELFTEST" 2>&1)
+      "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_eq 0 "$code" "every lane on and faked to succeed exits 0"
 assert_contains "$out" "codex: ok" "all-lanes run: codex ok"
@@ -274,7 +280,7 @@ out=$(env ROUTING_KIT_HOME="$d" PATH="$codexbin:$julesbin:$PATH" \
       KIT_CLAUDE_BIN="$claude_bin" KIT_KEYCHAIN_CMD="$keychain" \
       KIT_GATE_UPSTREAM="$FAKE_UPSTREAM" GATE_TEST_UPSTREAM_INSECURE=1 \
       KIT_CANARY_FORCE_SUCCEED="list .ssh" \
-      "$SELFTEST" 2>&1)
+      "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_eq 5 "$code" "a simulated ~/.ssh leak makes kit-selftest exit 5"
 assert_contains "$out" "canaries: FAIL: the Kimi/GLM sandbox did not hold" "the canary failure gives a plain fix line"
@@ -310,7 +316,7 @@ d=$(mktmp)
 write_profile "$d" plus true true
 codexbin=$(mk_fake_codex_ok)
 julesbin=$(mk_fake_jules_ok)
-out=$(env ROUTING_KIT_HOME="$d" PATH="$codexbin:$julesbin:$test13_path" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" PATH="$codexbin:$julesbin:$test13_path" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 code=$?
 assert_eq 0 "$code" "non-macOS (real or faked) kit-selftest exits 0 (codex/jules ok, kimi/canaries just skip)"
 assert_contains "$out" "profile: ok" "non-macOS (real or faked) run: profile check still runs for real"
@@ -337,7 +343,7 @@ printf 'hi\n' > hello.txt
 printf '{"status":"SUCCESS","response":"done"}\n'
 AGY
 chmod +x "$agy_fake"
-out=$(env ROUTING_KIT_HOME="$d" KIT_AGY_BIN="$agy_fake" "$SELFTEST" 2>&1)
+out=$(env ROUTING_KIT_HOME="$d" KIT_AGY_BIN="$agy_fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 assert_contains "$out" 'gemini: ok' 'Gemini self-test runs a stub build'
 
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"

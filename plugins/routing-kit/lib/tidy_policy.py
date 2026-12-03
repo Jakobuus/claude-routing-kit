@@ -3,8 +3,8 @@
 
 A run has a workspace (the copy it worked in: runs/<run>/wt while it runs, retained/<run> when it had to
 be kept) and a record (the run folder without wt: brief, patch, report, logs; small). Everything in the
-kit that tidies either on its own asks this module and does what it says; nothing else holds these
-rules. The functions are pure: they take facts (gathered by lib/tidy.py) and return a decision. No file
+kit that tidies build workspaces or run records on its own asks this module; scratch has its
+own registered-root policy. The functions are pure: they take facts (gathered by lib/tidy.py) and return a decision. No file
 is read, no clock is looked at.
 
   decide_workspace(WorkspaceFacts) -> (action, reason)    action: settle | keep | needs_look

@@ -237,23 +237,23 @@ assert_contains "$note" "checked_at=1700000000" "retain with checked_at: written
 "$PY" -I "$LIB" retain "$T/home" "$T/home/runs/none" "x" bogus >/dev/null 2>&1
 assert_eq 1 "$?" "retain with a missing copy still returns 1"
 
-# --- fix round 3: the move into retained is settle's no-replace rename: a name that was taken in the
+# --- fix round 3: the move into retained is safe_fs's no-replace rename: a name that was taken in the
 # meantime (an empty folder included) is never replaced; the copy stays where it was and no note is left
 newhome
 mkdir -p "$T/home/runs/nr/wt" "$R"; echo a > "$T/home/runs/nr/wt/f"
 out=$("$PY" -I - "$ROOT/plugins/routing-kit/lib" "$T/home" <<'PYE' 2>&1
 import os, sys
 sys.path.insert(0, sys.argv[1])
-import retained, settle
+import retained, safe_fs
 calls = []
 def taken(src, dst, src_dir_fd, dst_dir_fd):
     calls.append((src, dst))
     raise FileExistsError(17, 'exists', dst)
-settle.rename_noreplace = taken
+safe_fs.rename_noreplace = taken
 print('rc', retained.retain(sys.argv[2], os.path.join(sys.argv[2], 'runs', 'nr'), 'why'), 'calls', len(calls))
 PYE
 )
-assert_contains "$out" "rc 1 calls 1" "retain moves the copy with settle.rename_noreplace; a taken name is refused (returns 1)"
+assert_contains "$out" "rc 1 calls 1" "retain moves the copy with safe_fs.rename_noreplace; a taken name is refused (returns 1)"
 assert_eq "yes no no" "$([ -f "$T/home/runs/nr/wt/f" ] && echo yes || echo no) $([ -e "$R/nr.why" ] && echo yes || echo no) $([ -e "$T/home/runs/nr/retained-at" ] && echo yes || echo no)" "and the copy is where it was, with no note and no retained-at"
 "$PY" -I "$LIB" retain "$T/home" "$T/home/runs/nr" "real" >/dev/null
 assert_eq "yes yes" "$([ -f "$R/nr/f" ] && echo yes || echo no) $([ -s "$T/home/runs/nr/retained-at" ] && echo yes || echo no)" "and a free name still works as before"

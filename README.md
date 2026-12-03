@@ -346,6 +346,21 @@ remains once the run is over.
 Blocking hook guards get 10 seconds each. Lines in `hook-errors.log` include timestamps.
 The **Exploration, big reads, web research** row lists available research models.
 
+## What is new in 0.5.0
+
+- **More build copies can be proven and deleted.** Changes inside skipped dependency and cache
+  folders no longer stop the proof; replacing such a folder still keeps the copy. A base commit on
+  no branch is fetched by id and checked too. Leftover files and commits are flushed to disk before
+  deletion; anything uncertain stays.
+- **About half the disk per build on macOS.** On disks that support clonefile, the kit's pristine
+  git copy and staging snapshot share blocks until written, with ordinary copies as the fallback.
+- **Linux process checks work as a normal user.** They ask only about your processes, so unrelated
+  users' processes do not stop cleanup. Linux bind mounts are detected even on the same filesystem.
+- **A faster test suite and two release commands.** Split tests run in parallel with private temp
+  folders (`RK_TEST_JOBS` sets concurrency). `scripts/release-gate` checks the host, Ubuntu 24.04 as
+  a normal user, and the private privacy list. `scripts/stage-release VERSION` prepares and checks
+  a private staging candidate, then prints the public push command for a person to run.
+
 ## What is new in 0.4.10
 
 - **Stale-folder sweeps recognise the kit's own names the same way in every language setting.**

@@ -180,8 +180,7 @@ on_exit() {
   elif [ -n "${run_dir:-}" ]; then
     # Deletes the copy when its work is saved (lib/export.sh); moves it to $KIT_HOME/retained otherwise.
     # (c) for a direct run: no process may still be in the copy (a child that left Codex's group).
-    if [ -d "$run_dir/wt" ] && open_why=$(run_copy_busy "$run_dir"); then :; else open_why=""; fi
-    run_cleanup_own "$run_dir" "kit-codex-build ended (exit $code)" "$REPO" "$BASE" "$open_why" || true
+    run_cleanup_own "$run_dir" "kit-codex-build ended (exit $code)" "$REPO" "$BASE" || true
     if [ "${RUN_CLEANUP_RESULT:-}" = deleted ] && saved_note="$(run_leftovers_note "$run_dir")" && [ -n "$saved_note" ]; then
       echo "kit-codex-build: $saved_note" >&2
     fi
@@ -325,7 +324,14 @@ if [ "$codex_code" -ne 0 ]; then
   else
     rm -f "$run_dir/build.patch"
   fi
-  if grep -Eiq 'not logged in|please log in|authentication required|unauthorized|run codex login' "$run_dir/codex-output.txt"; then
+  # A signal is a stopped build, even if its transcript contains an auth error.
+  if [ "$codex_code" -gt 128 ]; then
+    kit_die 4 "codex exec was stopped by signal $((codex_code - 128)); see $run_dir/codex-output.txt$salvage"
+  fi
+  # Codex 0.166.0 with an empty CODEX_HOME ends with this provider error.
+  # Only inspect its terminal error: tool transcripts can quote any login text,
+  # including this script and the error itself. Unknown failures stay exit 4.
+  if tail -n 1 "$run_dir/codex-output.txt" | grep -Eq '^ERROR: unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api\.openai\.com/v1/responses(, .*)?$'; then
     kit_die 3 "Codex is not logged in; run codex login$salvage"
   fi
   kit_die 4 "codex exec failed; see $run_dir/codex-output.txt$salvage"

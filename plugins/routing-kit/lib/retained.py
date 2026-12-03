@@ -9,21 +9,15 @@ and the only thing that deletes a copy by itself is kit-settle (lib/settle.py), 
 in the run's patch. A copy's note carries a class hint (keep=leftovers, agent-open or unsaved): it says
 when to try and whom to warn, never that a copy may go.
 
-What is here: moving a copy in (retain), reading a note, how much disk a folder uses, deleting a folder
-through descriptors (delete_tree, which settle uses too), and prune: the one command that deletes a copy
-because a person said so, whatever its class. Prune takes the copy aside exactly as settle does (the same
-code: one rename into the quarantine folder .settling, a record of what was taken written first, the
-folder that came along checked to be the one that was looked at), so a prune that is killed before it
-deleted anything leaves a copy that `kit-settle --quarantined` lists and the next prune, tidy or settle
-puts back. One that was cut short while deleting leaves what is listed there as partial: nothing puts that
-back or deletes it by itself, and the next prune that reaches its age deletes the rest (prune_partial).
+Retain moves a copy in with its note; prune deletes on the owner's explicit request, without a
+patch proof. Automatic cleanup must go through settle. Both operations keep the
+existing descriptor checks. Prune uses quarantine's lock, record and atomic move: a killed prune
+leaves a whole copy recoverable, or a partial copy for a later explicit prune_partial.
 
   retained.py retain KIT_HOME RUN_DIR WHY [CLASS REPO BASE CHECKED_AT]   move RUN_DIR/wt in
   retained.py prune KIT_HOME DAYS [--repo PATH] [--dry-run]
 """
-import errno
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -33,8 +27,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tidy_policy
+import safe_fs
+import quarantine
+import workspace_files
 
-NOFOLLOW_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+NOFOLLOW_DIR = safe_fs.NOFOLLOW_DIR
 MAX_AT_DIGITS = 12
 NOTE_LIMIT = 1 << 16
 CLASSES = tidy_policy.CLASSES
@@ -201,10 +198,6 @@ def disk_usage(parent_fd, name, seen=None):
     return total
 
 
-def megabytes(size):
-    return '%.1f MB' % (size / 1e6)
-
-
 def retain(kit_home, run_dir, why, keep='', repo='', base='', checked_at=''):
     run_dir = os.path.realpath(run_dir)
     source = os.path.join(run_dir, 'wt')
@@ -243,11 +236,10 @@ def retain(kit_home, run_dir, why, keep='', repo='', base='', checked_at=''):
             os.close(fd)
         try:
             # One rename: never a copy-and-delete, and never onto anything that has the name, not even an
-            # empty folder that appeared since the look above (settle's rename_noreplace).
-            import settle   # here, not at the top: settle.py imports this module
+            # empty folder that appeared since the look above (safe_fs.rename_noreplace).
             run_fd = os.open(run_dir, NOFOLLOW_DIR)
             try:
-                settle.rename_noreplace('wt', name, run_fd, root_fd)
+                safe_fs.rename_noreplace('wt', name, run_fd, root_fd)
             finally:
                 os.close(run_fd)
         except OSError:
@@ -286,224 +278,6 @@ def note_destination(run_dir, dest):
         os.close(run_fd)
 
 
-def is_seen(fd, seen):
-    """True when the open folder FD is the one that was looked at as SEEN (a stat), or no look was given."""
-    if seen is None:
-        return True
-    st = os.fstat(fd)
-    return (st.st_dev, st.st_ino) == (seen.st_dev, seen.st_ino)
-
-
-def open_unreadable(parent_fd, name, seen=None):
-    """A descriptor for the folder NAME of PARENT_FD when its owner may not read it, after giving the owner
-    access through a descriptor of that very folder. It is opened for search only, which reads nothing
-    (O_SEARCH; on Linux O_PATH, whose mode is changed through its /proc/self/fd entry: the kernel's own
-    name for the open folder), its mode is changed there, and it is opened again from that descriptor. No
-    mode is ever changed by name: a name can be swapped for something else between the look and the
-    change, and the new mode would then land on that (review 3, finding 10). For the same reason the folder
-    that was opened must be the one that was looked at (SEEN) before its mode is touched. Where the system
-    has no such descriptor, or gives none for this folder (on macOS: a folder with neither its read nor
-    its search bit, mode 000 or 200), the folder is left as it is and the PermissionError says so."""
-    closed = PermissionError(errno.EACCES, 'a folder that cannot be opened, and whose mode is not changed by name (%s)' % name, name)
-    if hasattr(os, 'O_SEARCH'):
-        how = os.O_SEARCH
-    elif hasattr(os, 'O_PATH'):
-        how = os.O_PATH
-    else:
-        raise closed
-    try:
-        handle = os.open(name, how | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
-    except FileNotFoundError:
-        raise
-    except OSError:
-        raise closed
-    try:
-        if not is_seen(handle, seen):
-            raise changed_error(name)
-        try:
-            mode = stat.S_IMODE(os.fstat(handle).st_mode) | 0o700
-            if how == getattr(os, 'O_SEARCH', None):
-                os.fchmod(handle, mode)
-            else:
-                os.chmod('/proc/self/fd/%d' % handle, mode)
-            return os.open('.', NOFOLLOW_DIR, dir_fd=handle)
-        except OSError:
-            raise closed
-    finally:
-        os.close(handle)
-
-
-def open_to_delete(parent_fd, name, seen=None):
-    """A descriptor for the folder NAME of PARENT_FD that can be listed and emptied. Never through a link:
-    the folder is opened without following one, and its mode is changed through that descriptor, so what
-    gets the new mode is what was opened (open_unreadable for a folder that cannot even be opened). SEEN:
-    the look (a stat) that said NAME is a folder to delete; when another folder has taken the name since,
-    its mode is not touched and nothing in it is deleted (OSError)."""
-    try:
-        fd = os.open(name, NOFOLLOW_DIR, dir_fd=parent_fd)
-    except PermissionError:
-        fd = open_unreadable(parent_fd, name, seen)
-    try:
-        if not is_seen(fd, seen):
-            raise changed_error(name)
-    except OSError:
-        os.close(fd)
-        raise
-    try:
-        mode = stat.S_IMODE(os.fstat(fd).st_mode)
-        if mode & 0o700 != 0o700:
-            os.fchmod(fd, mode | 0o700)
-    except OSError:
-        pass   # not ours to change: the unlink below says what could not be removed
-    return fd
-
-
-def other_device(st, top_dev):
-    """True when an entry is on another file system than the folder being deleted: a mount point. A
-    function of its own so that a test can stand in for a mount."""
-    return st.st_dev != top_dev
-
-
-def mount_error(rel):
-    return OSError(errno.EXDEV, 'a folder in it is on another file system (a mount point), which is never entered or deleted (%s)' % rel, rel)
-
-
-def changed_error(rel):
-    return OSError(errno.ESTALE, 'it changed after it was checked (%s)' % rel, rel)
-
-
-def mark(st):
-    """What tells that an entry is still the one that was looked at, untouched: its kind and mode, its
-    inode, its size, when it was last written and when it last changed. The last cannot be set back by the
-    one who writes."""
-    return (st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-
-
-def folder_seal(entries):
-    """One value for a folder's entries ({name: stat}): equal exactly when names and marks are."""
-    listed = sorted((name, mark(st)) for name, st in entries.items())
-    return hashlib.sha256(repr(listed).encode('utf-8', 'surrogateescape')).digest()
-
-
-def read_folder(fd, missing_ok=False):
-    """{name: stat} of the entries of the open folder FD; links are looked at, never followed."""
-    entries = {}
-    for entry in os.listdir(fd):
-        try:
-            entries[entry] = os.lstat(entry, dir_fd=fd)
-        except FileNotFoundError:
-            if not missing_ok:
-                raise
-    return entries
-
-
-def tree_seals(parent_fd, name):
-    """What the folder NAME of PARENT_FD looks like, all the way down: {folder, relative ('.' for the top):
-    folder_seal of its entries}. Two of these are equal exactly when nothing in the tree was added, removed,
-    written or changed in between. Reads only: no link is followed, no mode is changed, and a folder on
-    another file system is not entered (OSError, as from delete_tree). OSError when a folder cannot be read."""
-    seals = {}
-
-    def walk(fd, rel, top_dev):
-        entries = read_folder(fd)
-        seals[rel] = folder_seal(entries)
-        for entry, st in sorted(entries.items()):
-            if not stat.S_ISDIR(st.st_mode):
-                continue
-            below = entry if rel == '.' else rel + '/' + entry
-            if other_device(st, top_dev):
-                raise mount_error(below)
-            sub = os.open(entry, NOFOLLOW_DIR, dir_fd=fd)
-            try:
-                walk(sub, below, top_dev)
-            finally:
-                os.close(sub)
-
-    fd = os.open(name, NOFOLLOW_DIR, dir_fd=parent_fd)
-    try:
-        walk(fd, '.', os.fstat(fd).st_dev)
-    finally:
-        os.close(fd)
-    return seals
-
-
-def first_difference(one, other):
-    """The first folder (relative) whose seal differs between two tree_seals, or None when they are equal."""
-    for rel in sorted(set(one) | set(other)):
-        if one.get(rel) != other.get(rel):
-            return rel
-    return None
-
-
-def delete_tree(parent_fd, name, missing_ok=False, expect=None):
-    """Delete a folder below an open descriptor. Links are removed, never followed; no file's mode is
-    touched, and a folder's only through its own descriptor (open_to_delete). A folder on another file
-    system than the one being deleted is a mount point: it is not entered, and the deletion stops there
-    with an OSError that says so (review 3, finding 10). missing_ok: another run may be deleting the same
-    folder; what is already gone is not an error.
-    EXPECT (tree_seals of this folder, taken when it was last checked): only what was checked is deleted.
-    Each folder is compared with its seal before anything in it goes, and each entry is looked at once more
-    right before it goes; anything added or changed since stops the deletion (OSError) with that entry and
-    everything not yet deleted still there."""
-    try:
-        fd = open_to_delete(parent_fd, name)
-    except FileNotFoundError:
-        if missing_ok:
-            return
-        raise
-    except PermissionError as closed:
-        try:
-            os.rmdir(name, dir_fd=parent_fd)   # it cannot be opened; when it is empty it needs no opening
-        except OSError:
-            raise closed
-        return
-    try:
-        top = os.fstat(fd)
-        if other_device(top, os.fstat(parent_fd).st_dev):
-            raise mount_error(name)
-        _empty(fd, '.', top.st_dev, missing_ok, expect)
-    finally:
-        os.close(fd)
-    try:
-        os.rmdir(name, dir_fd=parent_fd)
-    except FileNotFoundError:
-        if not missing_ok:
-            raise
-
-
-def _empty(fd, rel, top_dev, missing_ok, expect):
-    """Delete everything in the open folder FD (REL: its path below the folder being deleted)."""
-    entries = read_folder(fd, missing_ok)
-    if expect is not None and expect.get(rel) != folder_seal(entries):
-        raise changed_error(rel)
-    for entry, seen in entries.items():
-        below = entry if rel == '.' else rel + '/' + entry
-        try:
-            if expect is not None and mark(os.lstat(entry, dir_fd=fd)) != mark(seen):
-                raise changed_error(below)
-            if not stat.S_ISDIR(seen.st_mode):
-                os.unlink(entry, dir_fd=fd)
-                continue
-            if other_device(seen, top_dev):
-                raise mount_error(below)
-            try:
-                sub = open_to_delete(fd, entry, seen)   # the folder that was looked at, or nothing
-            except PermissionError as closed:
-                try:
-                    os.rmdir(entry, dir_fd=fd)   # it cannot be opened; when it is empty it needs no opening
-                except OSError:
-                    raise closed
-                continue
-            try:
-                _empty(sub, below, top_dev, missing_ok, expect)
-            finally:
-                os.close(sub)
-            os.rmdir(entry, dir_fd=fd)
-        except FileNotFoundError:
-            if not missing_ok:
-                raise
-
-
 def before_move(root_fd, name):
     """Nothing. The moment between the look at a copy and taking it aside, named so a test can act in it."""
 
@@ -512,15 +286,15 @@ def during_delete(path):
     """Nothing. The moment a copy has been taken aside and is about to be deleted, so a test can act in it."""
 
 
-def prune_one(settle, kit_home, root_fd, root, name, seen, note, now):
+def prune_one(kit_home, root_fd, root, name, seen, note, now):
     """Delete the copy NAME, which was looked at as SEEN with the note NOTE. Returns '' when it is gone,
     'kept: why' when it turned out not to be the folder that was looked at (it is back where it was), and
     'failed: why' when it could not be taken or deleted (it is where it was, or WHY says where it is)."""
     run = run_name_of(kit_home, note)
     record = os.path.join(kit_home, 'runs', run) if run else ''
     try:
-        taken = settle.Taken(root_fd, root, name, record, note.get('repo', ''), note.get('base', ''))
-    except settle.Trouble as error:
+        taken = quarantine.Taken(root_fd, root, name, record, note.get('repo', ''), note.get('base', ''))
+    except quarantine.Trouble as error:
         return 'failed: %s' % error
     same = (taken.seen.st_dev, taken.seen.st_ino) == (seen.st_dev, seen.st_ino)
     if not same or retained_at(read_note(root_fd, name), now) != retained_at(note, now):
@@ -530,7 +304,7 @@ def prune_one(settle, kit_home, root_fd, root, name, seen, note, now):
         return 'failed: it changed while it was being deleted; what was there is in %s' % taken.path
     during_delete(taken.path)
     try:
-        taken.delete()
+        taken.delete_disposable()
     except OSError as error:
         # What is left stays in quarantine, recorded as partial: nothing puts it back or deletes it by
         # itself, and the next prune that reaches its age deletes the rest (prune_partial).
@@ -542,14 +316,14 @@ def prune_one(settle, kit_home, root_fd, root, name, seen, note, now):
     return ''
 
 
-def prune_partial(settle, kit_home, root_fd, root, days, repo, dry_run, now):
+def prune_partial(kit_home, root_fd, root, days, repo, dry_run, now):
     """What is left of kept copies whose deletion was cut short (kit-settle lists them as partial). Nothing
     deletes that by itself, so this command does, for those the same DAYS and --repo would have pruned
     whole. The age is the one in the copy's note, which still lies where the copy was; when the note is gone,
     or belongs to a new copy of that name, the time the copy was taken aside. Returns (deleted, kept, failed)."""
     deleted = kept = failed = 0
     try:
-        rows = settle.look(root, False)
+        rows = quarantine.look(root, False)
     except OSError:
         return deleted, kept, failed
     for state, path, was, _record, since, _why in rows:
@@ -569,7 +343,7 @@ def prune_partial(settle, kit_home, root_fd, root, days, repo, dry_run, now):
             print('would delete what is left of %s, %dd, in %s' % (name, (now - at) // 86400, path))
             deleted += 1
             continue
-        why = settle.finish(root, path)
+        why = quarantine.finish(root, path)
         if why:
             print('kit-retained: could not delete what is left of %s: %s' % (name, why), file=sys.stderr)
             failed += 1
@@ -586,7 +360,6 @@ def prune_partial(settle, kit_home, root_fd, root, days, repo, dry_run, now):
 
 def prune(kit_home, days, repo=None, dry_run=False):
     """Delete the copies retained more than DAYS days ago, whatever their class (the explicit command)."""
-    import settle   # here, not at the top: settle.py imports this module
     try:
         root_fd, root = open_root(kit_home, False, lock=False)
     except OSError:
@@ -597,7 +370,7 @@ def prune(kit_home, days, repo=None, dry_run=False):
         now = int(time.time())
         if not dry_run:
             try:
-                settle.look(root, True)   # what a prune or settle that was killed left: back under its name
+                quarantine.look(root, True)   # what a prune or settle that was killed left: back under its name
             except OSError:
                 pass
         for name in copies(root_fd):
@@ -617,13 +390,13 @@ def prune(kit_home, days, repo=None, dry_run=False):
             if at >= now - days * 86400:
                 kept += 1
                 continue
-            line = '%s, %s, %dd, %s' % (name, megabytes(disk_usage(root_fd, name)), (now - at) // 86400, copy_class(note))
+            line = '%s, %s, %dd, %s' % (name, workspace_files.megabytes(disk_usage(root_fd, name)), (now - at) // 86400, copy_class(note))
             if dry_run:
                 print('would delete ' + line)
                 deleted += 1
                 continue
             before_move(root_fd, name)
-            outcome = prune_one(settle, kit_home, root_fd, root, name, seen, note, now)
+            outcome = prune_one(kit_home, root_fd, root, name, seen, note, now)
             if not outcome:
                 print('pruned ' + line)
                 deleted += 1
@@ -633,7 +406,7 @@ def prune(kit_home, days, repo=None, dry_run=False):
             else:
                 print('kit-retained: could not delete %s: %s' % (name, outcome[8:]), file=sys.stderr)
                 failed += 1
-        more = prune_partial(settle, kit_home, root_fd, root, days, repo, dry_run, now)
+        more = prune_partial(kit_home, root_fd, root, days, repo, dry_run, now)
         deleted, kept, failed = deleted + more[0], kept + more[1], failed + more[2]
     finally:
         os.close(root_fd)

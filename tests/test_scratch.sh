@@ -19,11 +19,11 @@ setup() { # fresh made-up home, registry, lsof stub; sets T, R (scratch root), D
   : > "$T/open.txt"
   cat > "$T/lsof" <<'STUB'
 #!/bin/bash
-# stand-in for lsof: -d cwd lists nothing; -t -- PATH answers from the file named by KIT_STUB_OPEN
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+# Stand-in mirrors the real cwd fields and table, including process identity.
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 case " $* " in *" +D -"*) echo "lsof: usage (the folder must follow +D directly)" >&2; exit 1 ;; esac
 last="${!#}"
-if grep -qxF "$last" "$KIT_STUB_OPEN" 2>/dev/null; then echo 4242; exit 0; fi
+if grep -qxF "$last" "$KIT_STUB_OPEN" 2>/dev/null; then printf 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nsleep 4242 user 3r REG 1,1 0 42 /held\n'; exit 0; fi
 exit 1
 STUB
   chmod +x "$T/lsof"
@@ -583,7 +583,7 @@ out=$(KIT_SCRATCH_LSOF=/nonexistent "$BIN" clean --item "$P" --apply 2>&1); asse
 exists "$P/f" && pass || fail "the item with an unknown open-check survived"
 cat > "$T/lsof" <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) printf 'p1\nn%s\n' "$KIT_STUB_CWD"; exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn%s\n' "$KIT_STUB_CWD"; exit 0 ;; esac
 exit 1
 STUB
 out=$(KIT_STUB_CWD="$P/f" "$BIN" clean --item "$P" --apply 2>&1); assert_eq 4 "$?" "a process working inside the item keeps it"
@@ -696,11 +696,11 @@ stub_lsof() { cat > "$T/lsof"; chmod +x "$T/lsof"; }
 setup; P=$("$BIN" new busy); echo b > "$P/out"; echo "$P/out" > "$KIT_STUB_OPEN"
 stub_lsof <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 case " $* " in *" +D -"*) echo "lsof: usage (the folder must follow +D directly)" >&2; exit 1 ;; esac
 last="${!#}"
-case " $* " in *" +D "*) grep -q "^$last/" "$KIT_STUB_OPEN" && { echo 4242; exit 0; }; exit 1 ;; esac
-grep -qxF "$last" "$KIT_STUB_OPEN" && { echo 4242; exit 0; }
+case " $* " in *" +D "*) grep -q "^$last/" "$KIT_STUB_OPEN" && { printf 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nsleep 4242 user 3r REG 1,1 0 42 /held\n'; exit 0; }; exit 1 ;; esac
+grep -qxF "$last" "$KIT_STUB_OPEN" && { printf 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nsleep 4242 user 3r REG 1,1 0 42 /held\n'; exit 0; }
 exit 1
 STUB
 out=$("$BIN" clean --item "$P" --apply 2>&1); assert_eq 4 "$?" "a folder with a file open below it is kept by clean --item"
@@ -709,7 +709,7 @@ exists "$P/out" && pass || fail "the folder with the open file survived"
 : > "$KIT_STUB_OPEN"
 stub_lsof <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 case " $* " in *" +D -"*) echo "lsof: usage (the folder must follow +D directly)" >&2; exit 1 ;; esac
 case " $* " in *" +D "*) sleep 5; exit 1 ;; esac
 exit 1
@@ -720,14 +720,14 @@ exists "$P/out" && pass || fail "the item survived a timed-out listing"
 stub_lsof <<'STUB'
 #!/bin/bash
 case " $* " in *" +D "*) exit 2 ;; esac
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 exit 1
 STUB
 out=$("$BIN" clean --item "$P" --apply 2>&1); assert_eq 4 "$?" "a failed listing (exit 2) keeps the item"
 exists "$P/out" && pass || fail "the item survived a failed listing"
 stub_lsof <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 case " $* " in *" +D -"*) echo "lsof: usage (the folder must follow +D directly)" >&2; exit 1 ;; esac
 exit 1
 STUB
@@ -760,7 +760,7 @@ if [ -n "$LSOF_REAL" ]; then
   P=$("$BIN" new realusage); echo b > "$P/f"
   cat > "$T/lsof" <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 echo "lsof: usage: something is wrong" >&2; exit 1
 STUB
   chmod +x "$T/lsof"
@@ -775,7 +775,7 @@ fi
 setup; reg; mkdir -p "$R/a"; echo x > "$R/a/f"; settime "$R" $((FUT - 7200))
 cat > "$T/lsof" <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) printf 'p1\nn/somewhere/else\n'; exit 1 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/somewhere/else\n'; exit 1 ;; esac
 exit 1
 STUB
 chmod +x "$T/lsof"
@@ -784,7 +784,7 @@ exists "$R/a/f" && pass || fail "a partial process listing (exit 1) counted as a
 assert_contains "$out" "open-check unknown" "the sweep says it could not tell after a partial listing"
 cat > "$T/lsof" <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) printf 'p1\nn/somewhere/else\n'; echo "lsof: WARNING something" >&2; exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/somewhere/else\n'; echo "lsof: WARNING something" >&2; exit 0 ;; esac
 exit 1
 STUB
 out=$("$BIN" clean --apply 2>&1)
@@ -850,7 +850,7 @@ setup; reg; mkdir -p "$R/a/b"; echo x > "$R/a/b/f"; settime "$R" $((FUT - 7200))
 stub_lsof <<'STUB'
 #!/bin/bash
 case " $* " in *" +D "*) exit 2 ;; esac
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 exit 1
 STUB
 out=$("$BIN" clean --apply 2>&1); assert_eq 4 "$?" "sweep: a failed descendant listing keeps the item"
@@ -858,7 +858,7 @@ exists "$R/a/b/f" && pass || fail "sweep: the item was deleted after a failed de
 assert_contains "$out" "open-check unknown" "sweep: a failed descendant listing reads as cannot tell"
 stub_lsof <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 case " $* " in *" +D "*) sleep 5; exit 1 ;; esac
 exit 1
 STUB
@@ -867,7 +867,7 @@ exists "$R/a/b/f" && pass || fail "sweep: the item was deleted after a timed-out
 assert_contains "$out" "took longer than" "sweep: the time limit is named"
 stub_lsof <<'STUB'
 #!/bin/bash
-case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -d cwd "*) printf 'p1\nfcwd\nn/\n'; exit 0 ;; esac
 exit 1
 STUB
 out=$("$BIN" clean --apply 2>&1); assert_eq 0 "$?" "sweep: a recognised complete 'nothing open' lets the item go"
@@ -878,17 +878,10 @@ setup; regd
 mkdir -p "$T/main" "$R/cand" "$T/shim"
 ( cd "$T/main" && env $GIT_ENV git init -q && echo code > code.txt && git add . && env $GIT_ENV git commit -qm init \
   && git worktree add -q "$R/cand/wt" -b wtbind && git worktree add -q "$R/wtalone" -b wtalone ) >/dev/null 2>&1
-REALGIT=$(command -v git)
-cat > "$T/shim/git" <<STUB
-#!/bin/bash
-echo "\$*" >> "$T/git.calls"
-exec "$REALGIT" "\$@"
-STUB
-chmod +x "$T/shim/git"
 settime "$R" $((FUT - 7200))
-out=$(PATH="$T/shim:$PATH" "$BIN" clean --apply 2>&1); assert_eq 0 "$?" "worktrees are removed without git worktree remove, exit 0"
-grep -q 'worktree remove' "$T/git.calls" && fail "git worktree remove was used" || pass
-grep -q 'worktree prune' "$T/git.calls" && pass || fail "git worktree prune was not run"
+out=$("$BIN" clean --apply 2>&1); assert_eq 0 "$?" "registered worktrees are removed, exit 0"
+# The policy uses a fixed PATH; observe real git metadata instead of a PATH spy.
+assert_eq 0 "$(find "$T/main/.git/worktrees" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')" "git pruned both worktree registrations"
 exists "$R/cand" && fail "the candidate with a worktree stayed" || pass
 exists "$R/wtalone" && fail "a candidate that is itself a worktree stayed" || pass
 assert_eq 1 "$(git -C "$T/main" worktree list | grep -c .)" "git worktree list no longer shows the removed worktrees"

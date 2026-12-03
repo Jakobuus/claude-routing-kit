@@ -15,6 +15,10 @@
 Deletion happens only for the direct children of a registered root and for empty folders below it, only
 when nothing says they are needed (see decide()), and only after the path is resolved and checked to
 sit strictly inside a registered root. Links are never followed, and no deletion enters another filesystem.
+Process checks use in_use and only this user's processes; unknown means keep. Git checks use
+hardened_git. Deletion uses safe_fs.delete_disposable: scratch has its own permission policy,
+while the shared walk refuses mounts, including Linux bind mounts with matching device numbers.
+Holding-folder restoration uses atomic no-replace moves; if unavailable, the item stays aside.
 Every deletion is logged.
 The kit's own folder for throwaway clones (<home>/.cache/routing-kit/scratch) is an ordinary root, made by
 `new`; `clean --item` deletes one direct child of that folder at once, and of no other root.
@@ -23,6 +27,7 @@ Exit: 0 done, 2 bad usage or refused root, 3 disk low (free-check), 4 something 
 import contextlib
 import datetime
 import fcntl
+import errno
 import re
 import json
 import os
@@ -36,11 +41,17 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import safe_fs
+import hardened_git
+import in_use
+from safe_fs import Error as Crossing
+
 DEFAULT_MIN_AGE = 30
 HOLD = '.kit-scratch-trash'  # inside a root: where an item taken out waits, out of reach, until its identity is checked
 VERIFIED = '.kit-scratch-verified'  # inside a root: only items whose identity was checked; any clean may delete these
 HOLDING = (HOLD, VERIFIED)  # never candidates
-NOFOLLOW_DIR = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+NOFOLLOW_DIR = safe_fs.NOFOLLOW_DIR
 LSOF_TIMEOUT = 2
 DEEP_LSOF_TIMEOUT = 120
 SWEEP_LSOF_TIMEOUT = 20  # per item in a sweep over many items; --item (one item asked for) gets the longer limit
@@ -625,13 +636,6 @@ def describe(path):
     return d
 
 
-def lsof_bin():
-    v = hook('KIT_SCRATCH_LSOF')
-    if v:
-        return v
-    return shutil.which('lsof') or ('/usr/sbin/lsof' if os.access('/usr/sbin/lsof', os.X_OK) else '')
-
-
 def run(cmd, timeout, cwd=None, env=None):
     try:
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
@@ -639,73 +643,6 @@ def run(cmd, timeout, cwd=None, env=None):
         return p.returncode, p.stdout
     except (subprocess.TimeoutExpired, OSError):
         return None, ''
-
-
-def run_full(cmd, timeout):
-    """(exit code, stdout, stderr), or (None, '', '') when it timed out or could not start."""
-    try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
-                           universal_newlines=True, errors='replace')
-        return p.returncode, p.stdout, p.stderr
-    except (subprocess.TimeoutExpired, OSError):
-        return None, '', ''
-
-
-def lsof_answer(cmd, timeout):
-    """'open', 'free' or 'unknown' for an lsof -t query. Real lsof exits 1 both for "nothing matched" and for a
-    usage error (which it prints on stderr), and for a match with +D, so the exit status alone says nothing:
-    open means process numbers came back (every line a number); free means exit 1 with no output at all, not even
-    on stderr; anything else, a timeout, a message, another exit status, cannot be told, and unknown is kept."""
-    code, out, err = run_full(cmd, timeout)
-    if code is None:
-        return 'unknown'
-    lines = [l for l in out.split('\n') if l.strip()]
-    if lines:
-        return 'open' if all(l.strip().isdigit() for l in lines) else 'unknown'
-    if code == 1 and not err.strip():
-        return 'free'
-    return 'unknown'
-
-
-class OpenCheck(object):
-    """Cheap 'is a process using this?': one snapshot of every process's working folder, plus lsof on the
-    candidate itself (the sweep never uses lsof +D, which walks the whole tree). Whatever cannot be answered in
-    a couple of seconds is 'unknown', and unknown is kept. A process listing that failed is not a snapshot: only
-    exit 0 with nothing on stderr counts. Exit 1 with some output may be a partial list, so it does not.
-    deep=True is for the one item somebody asked to delete now: it also asks about every open file below the
-    item (lsof +D) and may take longer."""
-
-    def __init__(self, deep=False):
-        self.bin = lsof_bin()
-        self.deep = deep
-        self.cwds = None
-        if self.bin:
-            code, out, err = run_full([self.bin, '-w', '-d', 'cwd', '-Fn'], LSOF_TIMEOUT)
-            if code == 0 and not err.strip():
-                self.cwds = [l[1:] for l in out.split('\n') if l.startswith('n/')]
-
-    def snapshot_ok(self):
-        return self.cwds is not None
-
-    def cwd_hit(self, path):
-        # a process working AT or INSIDE the candidate; one working in a parent of it does not matter
-        return any(c == path or inside(c, path) for c in (self.cwds or []))
-
-    def open_state(self, path):
-        """'open', 'free' or 'unknown' for the folder or file itself (and, deep, everything below it)."""
-        if not self.bin:
-            return 'unknown'
-        if self.deep:
-            return below_state(self.bin, path, deep_timeout())
-        return lsof_answer([self.bin, '-w', '-t', '--', path], LSOF_TIMEOUT)
-
-
-def below_state(binary, path, timeout):
-    """'open', 'free' or 'unknown' for path and every file open anywhere below it (lsof +D for a folder)."""
-    below = stat.S_ISDIR(os.lstat(path).st_mode) if os.path.lexists(path) else False
-    # lsof wants the folder directly after +D (a -- in between is a usage error)
-    cmd = [binary, '-w', '-t', '+D', path] if below else [binary, '-w', '-t', '--', path]
-    return lsof_answer(cmd, timeout)
 
 
 def deep_timeout():
@@ -728,12 +665,9 @@ def check_below(it, path):
     """The last look before an item is taken out, for every deleting command: is any file below it (or it
     itself) open? (ok, why not). Only a recognised complete 'nothing open' lets it go; the item that somebody
     asked for by name gets the longer time limit, an item of a sweep the shorter one."""
-    binary = lsof_bin()
-    if not binary:
-        return False, 'open-check unknown (lsof is not available)'
     limit = deep_timeout() if it.get('deep') else sweep_timeout()
-    state = below_state(binary, path, limit)
-    if state == 'open':
+    state, _ = in_use.below(path, limit, executable=hook('KIT_SCRATCH_LSOF'))
+    if state == 'busy':
         return False, 'open by a process (a file below it is open)'
     if state == 'unknown':
         return False, 'open-check unknown (the check for open files below it failed or took longer than %g s)' % limit
@@ -761,35 +695,9 @@ def item(path, size, action, reason, kind):
     return {'path': path, 'bytes': size, 'action': action, 'reason': reason, 'kind': kind}
 
 
-def git_env():
-    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env.update({'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0',
-                'GIT_NO_LAZY_FETCH': '1', 'GIT_ATTR_NOSYSTEM': '1', 'GIT_PROTOCOL_FROM_USER': '0'})
-    return env
-
-
-SAFE_GIT = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-            '-c', 'core.untrackedCache=false', '-c', 'core.attributesFile=/dev/null',
-            '-c', 'protocol.allow=never', '-c', 'core.sshCommand=false', '-c', 'core.askPass=false',
-            '-c', 'log.showSignature=false', '-c', 'gpg.program=false',
-            '-c', 'gpg.ssh.program=false', '-c', 'gpg.x509.program=false']
-
-
 def safe_git(where, args, timeout=60):
-    """Run git on a repository found inside scratch without letting that repository's own settings run code:
-    no system or global config, no prompts, no fsmonitor, no hooks, no optional locks, and any clean, smudge or
-    process filter named in its config is switched off. where is ('-C', dir) or ('--git-dir', gitdir). Never a
-    network operation. Returns (exit code or None, output)."""
-    env = git_env()
-    cfg = run(['git'] + SAFE_GIT + list(where) + ['config', '--list', '--includes', '-z'], timeout, env=env)
-    extra = []
-    if cfg[0] == 0:
-        for rec in cfg[1].split('\0'):
-            key = rec.split('\n', 1)[0]
-            m = re.match(r'^filter\.(.+)\.(clean|smudge|process)$', key)
-            if m:
-                extra += ['-c', key + '=', '-c', 'filter.%s.required=false' % m.group(1)]
-    return run(['git'] + SAFE_GIT + extra + list(where) + list(args), timeout, env=env)
+    done = hardened_git.inspect(None, list(where) + list(args), timeout=timeout)
+    return done.returncode, done.stdout.decode('utf-8', 'replace')
 
 
 def unpushed_work(path):
@@ -805,7 +713,7 @@ def unpushed_work(path):
     return code != 0 or bool(out.strip())
 
 
-def decide(d, path, used, cutoff, r, oc, direct):
+def decide(d, path, used, cutoff, r, cwds, direct, deep=False):
     """('delete'|'keep', reason). Any doubt keeps it."""
     if used is None:
         return 'keep', 'in-use command failed'
@@ -814,13 +722,14 @@ def decide(d, path, used, cutoff, r, oc, direct):
             return 'keep', 'in use (listed by the in-use command)'
     if d['newest'] > cutoff:
         return 'keep', 'younger than %d min' % r['min_age']
-    if not oc.snapshot_ok():
+    if cwds is None:
         return 'keep', 'open-check unknown'
-    if not d.get('link') and oc.cwd_hit(path):
+    if not d.get('link') and any(c == path or inside(c, path) for c in cwds):
         return 'keep', 'open by a process'
     if direct:
-        state = oc.open_state(path)
-        if state == 'open':
+        state, _ = (in_use.below if deep else in_use.item)(
+            path, deep_timeout() if deep else LSOF_TIMEOUT, executable=hook('KIT_SCRATCH_LSOF'))
+        if state == 'busy':
             return 'keep', 'open by a process'
         if state == 'unknown':
             return 'keep', 'open-check unknown'
@@ -860,7 +769,7 @@ def unverified_notes(root):
     return out
 
 
-def scan_root(r, oc, at):
+def scan_root(r, cwds, at):
     """Items for one root, plus notes in plain words."""
     root = r['root']
     items, notes = [], []
@@ -887,7 +796,7 @@ def scan_root(r, oc, at):
             items.append(item(path, 0, 'keep', 'unreadable', 'unknown'))
             continue
         kind = 'link' if d['link'] else ('folder' if d['isdir'] else 'file')
-        action, reason = decide(d, path, used, cutoff, r, oc, True)
+        action, reason = decide(d, path, used, cutoff, r, cwds, True)
         it = item(path, d['size'], action, reason, kind)
         it['dev'], it['ino'] = d['dev'], d['ino']
         it['git_ids'] = d.get('git_ids', {})
@@ -896,7 +805,7 @@ def scan_root(r, oc, at):
         items.append(it)
         if action == 'keep' and kind == 'folder':
             for ep, enewest in d['empties']:
-                ea, er = decide({'newest': enewest, 'link': False}, ep, used, cutoff, r, oc, False)
+                ea, er = decide({'newest': enewest, 'link': False}, ep, used, cutoff, r, cwds, False)
                 try:
                     est = os.lstat(ep)
                 except OSError:
@@ -918,11 +827,11 @@ def collect(kit_home, only=None, upgrade=False):
         roots = [r for r in all_roots if r['root'] == want]
         if not roots:
             die(2, 'kit-scratch: not a registered root: %s' % only)
-    oc = OpenCheck()
+    cwds = in_use.working_folders(LSOF_TIMEOUT, executable=hook('KIT_SCRATCH_LSOF'))
     at = now()
     res = []
     for r in roots:
-        items, notes = scan_root(r, oc, at)
+        items, notes = scan_root(r, cwds, at)
         for it in items:  # never delete something that holds another registered root
             if it['action'] == 'delete':
                 for o in all_roots:
@@ -1039,28 +948,12 @@ def worktree_state(common, wt):
     return None
 
 
-def open_dir_nofollow(path):
-    """An open descriptor of a folder given by its resolved absolute path, opened one component at a time from
-    / with no link followed at any step."""
-    fd = os.open('/', os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-    try:
-        for comp in path.split('/'):
-            if comp:
-                nfd = os.open(comp, NOFOLLOW_DIR, dir_fd=fd)
-                os.close(fd)
-                fd = nfd
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
 def open_verified_root(r):
     """The one way a registry entry becomes a folder to work in: an open descriptor of the root, reached
     without following any link and checked to be the folder that was registered. (fd, '') or (None, why).
     Creating in the kit folder, cleaning and clean --item all work through this descriptor, not the path."""
     try:
-        fd = open_dir_nofollow(r['root'])
+        fd = safe_fs.open_dir(r['root'])
     except OSError:
         return None, 'the root cannot be opened without following a link'
     why, _ = identity_problem(r['entry'], os.fstat(fd))
@@ -1070,52 +963,9 @@ def open_verified_root(r):
     return fd, ''
 
 
-class Crossing(Exception):
-    """Deleting reached a folder on another filesystem (a mount point). Nothing in it was touched."""
-
-    def __init__(self, where):
-        Exception.__init__(self, where)
-        self.where = where
-
-
-def dev_of(st, name):
-    """The device of a stat result. Test hook (test mode only): KIT_SCRATCH_MOUNT_NAME names a folder that is
-    treated as lying on another filesystem."""
-    if name and name == hook('KIT_SCRATCH_MOUNT_NAME'):
-        return st.st_dev + 1
-    return st.st_dev
-
-
-def make_writable(fd):
-    """Give the owner full access to the open folder fd, through that descriptor and nothing else: never by a
-    path, so a folder swapped for a link in the meantime is never the one that changes. A folder whose mode
-    cannot be changed this way (or that could not be opened at all) is not changed: the caller's delete fails
-    and the item is kept with that reason."""
-    st = os.fstat(fd)
-    if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (st.st_mode & 0o700) != 0o700:
-        os.fchmod(fd, stat.S_IMODE(st.st_mode) | 0o700)
-
-
-def delete_tree(parent_fd, name, top_dev=None, trail=''):
-    """Delete a folder below an open descriptor (as lib/retained.py does). Links are removed, never followed. A
-    folder on another device than the item's top folder is a mount point: Crossing is raised before it is
-    entered (what was removed before stays removed)."""
-    fd = os.open(name, NOFOLLOW_DIR, dir_fd=parent_fd)
-    try:
-        if top_dev is None:
-            top_dev = os.fstat(fd).st_dev
-        make_writable(fd)
-        for entry in os.listdir(fd):
-            est = os.lstat(entry, dir_fd=fd)
-            if stat.S_ISDIR(est.st_mode):
-                if dev_of(est, entry) != top_dev:
-                    raise Crossing(trail + entry)
-                delete_tree(fd, entry, top_dev, trail + entry + '/')
-            else:
-                os.unlink(entry, dir_fd=fd)
-    finally:
-        os.close(fd)
-    os.rmdir(name, dir_fd=parent_fd)
+def delete_disposable(parent_fd, name):
+    """Pass scratch's permission policy and test mount name to the shared walk."""
+    safe_fs.delete_disposable(parent_fd, name, _scratch=hook('KIT_SCRATCH_MOUNT_NAME'))
 
 
 def only_folders(parent_fd, name):
@@ -1251,16 +1101,17 @@ def sweep_verified(r, verified_fd):
                 os.unlink(name, dir_fd=verified_fd)
             elif state == 'proven':
                 if stat.S_ISDIR(os.lstat(name, dir_fd=verified_fd).st_mode):
-                    delete_tree(verified_fd, name)
+                    delete_disposable(verified_fd, name)
                 else:
                     os.unlink(name, dir_fd=verified_fd)
                 os.unlink(name + RECORD, dir_fd=verified_fd)
                 log_line(r['owner'], os.path.join(r['root'], VERIFIED, name), 0, 'leftover of an interrupted clean')
-        except Crossing as c:
-            sys.stderr.write('kit-scratch: kept the leftover %s/%s: a folder in it (%s) is another filesystem\n'
-                             % (VERIFIED, esc(name), esc(c.where)))
         except OSError as e:
-            sys.stderr.write('kit-scratch: could not delete the leftover %s/%s: %s\n' % (VERIFIED, esc(name), e))
+            if isinstance(e, Crossing) and e.errno == errno.EXDEV:
+                sys.stderr.write('kit-scratch: kept the leftover %s/%s: a folder in it (%s) is another filesystem\n'
+                                 % (VERIFIED, esc(name), esc(e.where)))
+            else:
+                sys.stderr.write('kit-scratch: could not delete the leftover %s/%s: %s\n' % (VERIFIED, esc(name), e))
 
 
 def contained(path, roots):
@@ -1299,13 +1150,10 @@ def put_back(parent_fd, name, hold_fd, held, folder=HOLD):
     """Something other than the checked item was taken: return it where it was, or beside it."""
     for target in (name, 'kept-%d-%d' % (os.getpid(), _held[0])):
         try:
-            os.lstat(target, dir_fd=parent_fd)
-        except FileNotFoundError:
-            try:
-                os.rename(held, target, src_dir_fd=hold_fd, dst_dir_fd=parent_fd)
-                return
-            except OSError:
-                pass
+            safe_fs.rename_noreplace(held, target, hold_fd, parent_fd)
+            return
+        except OSError:
+            pass
     sys.stderr.write('kit-scratch: could not put back %s; it is in %s\n' % (esc(held), folder))
 
 
@@ -1364,8 +1212,8 @@ def take_out_and_delete(parent_fd, name, scanned, kind, hold_fd, verified_fd, be
         if not isdir:
             os.unlink(held, dir_fd=verified_fd)  # a file, or a link: removed, never followed
         else:
-            delete_tree(verified_fd, held)
-    except (Crossing, OSError) as e:
+            delete_disposable(verified_fd, held)
+    except OSError as e:
         # not deleted (some of it may be): back where it was, so it is a candidate like any other next time
         put_back(parent_fd, name, verified_fd, held, VERIFIED)
         if gone(verified_fd, held):
@@ -1373,7 +1221,7 @@ def take_out_and_delete(parent_fd, name, scanned, kind, hold_fd, verified_fd, be
                 os.unlink(held + RECORD, dir_fd=verified_fd)
             except OSError:
                 pass
-        if isinstance(e, Crossing):
+        if isinstance(e, Crossing) and e.errno == errno.EXDEV:
             return False, ('a folder inside it (%s) is another filesystem and was not entered; what was already '
                            'removed stays removed' % esc(e.where))
         return False, 'delete failed: %s' % (e.strerror or e)
@@ -1581,7 +1429,7 @@ def open_kit_folder():
     opened with no link followed (a link anywhere is refused) and created with mode 700 when absent, so the
     folder that is checked, registered and written into is the one at the fixed place and no other."""
     try:
-        fd = open_dir_nofollow(home())
+        fd = safe_fs.open_dir(home())
     except OSError as e:
         die(2, 'kit-scratch: cannot open the home folder: %s' % (e.strerror or e))
     try:
@@ -1707,7 +1555,8 @@ def clean_item(kit_home, raw, apply):
     others = [e.get('root') for e in load_registry(kit_home)
               if isinstance(e, dict) and isinstance(e.get('root'), str) and e['root'] != kroot]
     if not any(related(os.path.realpath(o), real) for o in others):
-        action, reason = decide(d, real, in_use_paths(r), float('inf'), r, OpenCheck(deep=True), True)
+        cwds = in_use.working_folders(LSOF_TIMEOUT, executable=hook('KIT_SCRATCH_LSOF'))
+        action, reason = decide(d, real, in_use_paths(r), float('inf'), r, cwds, True, deep=True)
         if action == 'delete':
             reason = 'deleted on request (clean --item), not in use'
     it = item(real, d['size'], action, reason, kind)

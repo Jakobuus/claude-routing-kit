@@ -8,6 +8,9 @@
 # versions also say leftovers). What happens to it next is decided in one place, lib/tidy_policy.py, and
 # done by kit-tidy (every build and session start runs it). The hint never deletes anything: it only says
 # whether kit-tidy runs kit-settle on the copy, which proves the work is in the patch before it deletes.
+# Settle fsyncs saved leftovers before deletion; prune is an explicit discard without that proof.
+# quarantine owns the take-aside protocol; safe_fs owns the shared walk and Linux mount-id checks.
+# See docs/ARCHITECTURE.md.
 #
 #   agent-open  the work was in build.patch, but an agent may still have been in the copy: kit-tidy
 #               settles it 24 hours later

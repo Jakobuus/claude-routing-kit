@@ -21,10 +21,14 @@ assert_exit 0 'Gemini profile set Pro' -- env ROUTING_KIT_HOME="$home" "$KP" set
 assert_exit 0 'Gemini profile validates' -- env ROUTING_KIT_HOME="$home" "$KP" validate
 assert_exit 2 'Gemini profile rejects invalid plan' -- env ROUTING_KIT_HOME="$home" "$KP" set gemini plus
 rows=$(env CODEX_HOME="$home/no-codex" ROUTING_KIT_HOME="$home" "$RT")
-assert_contains "$rows" "Gemini $(routed_model gemini build)" 'Gemini build row'
+case "$(printf '%s\n' "$rows" | grep '| Features, fixes, tests |')" in
+  *Gemini*) fail 'retired Gemini build role is still routed';; *) pass;;
+esac
 assert_contains "$(printf '%s\n' "$rows" | grep '| Lookups, bulk edits, data entry |')" "Gemini $(routed_model gemini lookup)" 'Gemini lookup model in lookup row'
 assert_contains "$(printf '%s\n' "$rows" | grep '| Exploration, big reads, web research |')" "Gemini $(routed_model gemini research)" 'Gemini hydrogen in research row'
-assert_contains "$(printf '%s\n' "$rows" | grep '| Review |')" "Gemini $(routed_model gemini long_read)" 'Gemini may review'
+case "$(printf '%s\n' "$rows" | grep '| Review |')" in
+  *Gemini*) fail 'retired Gemini review role is still routed';; *) pass;;
+esac
 fixture=$(mktmp)/quota.json
 cat > "$fixture" <<'JSON'
 {"command":{"data":{"groups":[{"buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.8,"reset_time":"2099-01-01T00:00:00Z"},{"id":"gemini-argon-wtu-weekly","window":"weekly","remaining_fraction":0.7,"reset_time":"2099-01-01T00:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2099-01-01T00:00:00Z"},{"id":"3p-5h","window":"5h","remaining_fraction":0.6,"reset_time":"2099-01-01T00:00:00Z"},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2099-01-01T00:00:00Z"}]}]}}}
@@ -84,17 +88,18 @@ cp "$home/profile.json" "$bad_home/profile.json"
 unknown=$(env ROUTING_KIT_HOME="$bad_home" KIT_AGY_BIN="$bad_home/no-agy" "$QUOTA" --json)
 assert_eq null "$(printf '%s' "$unknown" | jq -r '.gemini.five_hour.percent')" 'missing agy keeps usage unknown'
 
-out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name gemini-test --brief "$brief" 2>&1)
+# Builder scenarios choose a test model explicitly; the shipped Gemini build role is retired.
+out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name gemini-test --brief "$brief" 2>&1)
 code=$?
 assert_eq 0 "$code" 'Gemini build succeeds'
 patch=$(printf '%s\n' "$out" | tail -1 | sed 's/.*build patch: //')
 assert_contains "$(cat "$patch")" '+new' 'patch contains edited file'
 assert_eq old "$(cat "$repo/a.txt")" 'source branch unchanged'
-assert_exit 2 '--verify is refused' -- env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name no-verify --brief "$brief" --verify true
+assert_exit 2 '--verify is refused' -- env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name no-verify --brief "$brief" --verify true
 capture=$(mktmp)/args
 slash=$(mktmp)/slash.md
 printf '/edit a.txt\n' > "$slash"
-env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=capture KIT_AGY_MARKER="$capture" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name slash --brief "$slash" >/dev/null
+env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=capture KIT_AGY_MARKER="$capture" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name slash --brief "$slash" >/dev/null
 assert_contains "$(cat "$capture")" '--disable-slash-commands' 'slash commands disabled'
 assert_contains "$(cat "$capture")" '--dangerously-skip-permissions' 'Gemini receives the full-access flag'
 if grep -Fxq -- '--sandbox' "$capture"; then
@@ -104,17 +109,17 @@ else
 fi
 large=$(mktmp)/large.md
 head -c 102401 /dev/zero | tr '\0' x > "$large"
-out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name large --brief "$large" 2>&1)
+out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name large --brief "$large" 2>&1)
 assert_eq 2 "$?" 'oversize brief refused'
 assert_contains "$out" '100 KB limit' 'oversize brief explained'
-out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=parent "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name parent --brief "$brief" 2>&1)
+out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=parent "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name parent --brief "$brief" 2>&1)
 assert_eq 0 "$?" 'parent-directory writes cannot alter patch'
 parent_patch=$(printf '%s\n' "$out" | tail -1 | sed 's/.*build patch: //')
 assert_contains "$(cat "$parent_patch")" '+new' 'parent-directory patch is genuine'
 isolated=$(mktmp)
 filter_marker=$(mktmp)/filter-ran
 early_git_marker=$(mktmp)/early-git
-out=$(env TMPDIR="$isolated" ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=tamper KIT_AGY_FILTER_MARKER="$filter_marker" KIT_AGY_EARLY_GIT_MARKER="$early_git_marker" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name tamper --brief "$brief" 2>&1)
+out=$(env TMPDIR="$isolated" ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=tamper KIT_AGY_FILTER_MARKER="$filter_marker" KIT_AGY_EARLY_GIT_MARKER="$early_git_marker" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name tamper --brief "$brief" 2>&1)
 assert_eq 0 "$?" 'git directory tampering cannot change Gemini patch'
 tampered_patch=$(printf '%s\n' "$out" | tail -1 | sed 's/.*build patch: //')
 assert_contains "$(cat "$tampered_patch")" '+new' 'tampered run patch contains the edit'
@@ -133,14 +138,14 @@ assert_no_watchdog() {
     *) echo "SKIP: $context watchdog process check (pgrep cannot read process list)" >&2 ;;
   esac
 }
-watch_out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name watchdog --brief "$brief" --timeout 30)
+watch_out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name watchdog --brief "$brief" --timeout 30)
 watch_run=$(printf '%s\n' "$watch_out" | sed -n 's/^kit-gemini-build: run dir: //p')
 assert_no_watchdog "$watch_run/watchdog-watchdog$" 'successful build'
-out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=denied "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name denied --brief "$brief" 2>&1)
+out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=denied "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name denied --brief "$brief" 2>&1)
 assert_contains "$out" 'WARNING: agy denied actions' 'denied actions warn loudly'
-assert_exit 4 'failure exits 4' -- env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=failure "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name failure --brief "$brief"
+assert_exit 4 'failure exits 4' -- env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=failure "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name failure --brief "$brief"
 marker=$(mktmp)/child-marker
-out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=timeout KIT_AGY_TIMEOUT_GRACE=0 KIT_AGY_MARKER="$marker" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name timeout --brief "$brief" --timeout 1 2>&1)
+out=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=timeout KIT_AGY_TIMEOUT_GRACE=0 KIT_AGY_MARKER="$marker" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name timeout --brief "$brief" --timeout 1 2>&1)
 code=$?
 assert_eq 4 "$code" 'timeout exits 4'
 assert_contains "$out" 'timed out' 'timeout reported'
@@ -159,7 +164,7 @@ assert_eq null "$(printf '%s' "$quota_out" | jq -r '.gemini.five_hour.percent')"
 sleep 3
 [ ! -f "$quota_marker" ] && pass || fail 'quota timeout killed agy child'
 printf 'dirty\n' >> "$repo/a.txt"
-assert_exit 2 'dirty repo refused' -- env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name dirty --brief "$brief"
+assert_exit 2 'dirty repo refused' -- env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$repo" --name dirty --brief "$brief"
 # --- agy inherits exported variables except the caller's Claude session --------------
 envmark=$(mktmp)/env.txt
 erepo=$(mktmp)
@@ -174,7 +179,7 @@ env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=env KIT_AGY_MARKER
   MY_SERVICE_TOKEN=t0k GITHUB_TOKEN=gh1 GH_HOST=h GITHUB_ACTOR=a AWS_ACCESS_KEY_ID=a1 AWS_REGION=r \
   SSH_AUTH_SOCK=/tmp/sock OPENAI_API_KEY=k1 SOME_SECRET=s1 ANTIGRAVITY_API_KEY=agykey UNRELATED_VAR=u1 \
   CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=caller CLAUDE_CODE_TEST=caller CLAUDE_CONFIG_DIR=/x/claude KIT_ROLE=lead \
-  "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$erepo" --name envscrub --brief "$brief" >"$envmark.out" 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$erepo" --name envscrub --brief "$brief" >"$envmark.out" 2>&1
 code=$?
 exec 9>&-
 assert_eq 0 "$code" "build with the caller environment succeeds ($(head -c 400 "$envmark.out"))"
@@ -198,7 +203,7 @@ case "$seen" in *OPENFD*) fail "agy inherited an open file descriptor: $(grep OP
 dmark=$(mktmp)/env.txt
 env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=env KIT_AGY_MARKER="$dmark" KIT_AGY_ALLOW_DBUS=1 \
   DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1/bus XDG_RUNTIME_DIR=/run/user/1 \
-  "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$erepo" --name envdbus --brief "$brief" >/dev/null 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$erepo" --name envdbus --brief "$brief" >/dev/null 2>&1
 dseen=$(cat "$dmark" 2>/dev/null)
 for var in DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR; do
   case "$dseen" in *"$var="*) pass ;; *) fail "$var not forwarded with KIT_AGY_ALLOW_DBUS=1" ;; esac
@@ -221,7 +226,7 @@ printf 'edit a.txt\nkey: %s\n' "$key" > "$accessbrief"
 accesshome=$(mktmp)
 accessmark="$(mktmp)/argv"
 env ROUTING_KIT_HOME="$accesshome" KIT_AGY_BIN="$fake" KIT_AGY_CASE=capture KIT_AGY_MARKER="$accessmark" \
-  "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$accessrepo" --name access --brief "$accessbrief" >/dev/null 2>&1
+  "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$accessrepo" --name access --brief "$accessbrief" >/dev/null 2>&1
 assert_eq 0 "$?" 'Gemini accepts key-looking repo and brief content'
 [ -s "$accessmark" ] && pass || fail 'Gemini was not started'
 accessrun=$(find "$accesshome/runs" -mindepth 1 -maxdepth 1 -type d | head -1)
@@ -297,7 +302,7 @@ SH
   chmod +x "$sbindir/agy"
   echo edit > "$smarks/brief.md"
   start=$SECONDS
-  sout=$(env PATH="$sbindir:/usr/bin:/bin" ROUTING_KIT_HOME="$shome" ROUTING_KIT_MAX_GROWTH_MB=1 KIT_AGY_BIN="$sbindir/agy" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$srepo" --name safety --brief "$smarks/brief.md" 2>&1)
+  sout=$(env PATH="$sbindir:/usr/bin:/bin" ROUTING_KIT_HOME="$shome" ROUTING_KIT_MAX_GROWTH_MB=1 KIT_AGY_BIN="$sbindir/agy" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$srepo" --name safety --brief "$smarks/brief.md" 2>&1)
   scode=$?
   spatch=$(find "$shome/runs" -name build.patch | head -1)
   case "$safety_case" in
@@ -427,7 +432,7 @@ OBS
     observer=$!
   fi
   sout=$(env PATH="$sbindir:/usr/bin:/bin" ROUTING_KIT_HOME="$shome" KIT_AGY_TIMEOUT_GRACE=0 KIT_AGY_BIN="$sbindir/agy" \
-    "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --builder "$build_bin" --repo "$srepo" --name staging --brief "$sbrief" --timeout 2 2>&1)
+    "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --builder "$build_bin" --model stub --repo "$srepo" --name staging --brief "$sbrief" --timeout 2 2>&1)
   scode=$?
   spatch=$(find "$shome/runs" -name build.patch | head -1)
   case "$staging_case" in
@@ -500,7 +505,7 @@ for tool in /usr/bin/* /bin/*; do
 done
 for awake in yes no; do
   [ "$awake" = yes ] || rm "$fakebin/caffeinate"
-  env PATH="$fakebin:$nocaf" ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$GEMINI_BUILD" --repo "$src" --name awake --brief "$brief" >"$caflog.$awake" 2>&1 &
+  env PATH="$fakebin:$nocaf" ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" "$GEMINI_BUILD" --model stub --repo "$src" --name awake --brief "$brief" >"$caflog.$awake" 2>&1 &
   build_pid=$!
   (sleep 120; kill -KILL "$build_pid" 2>/dev/null) >/dev/null 2>&1 &
   build_timer=$!

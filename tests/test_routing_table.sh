@@ -94,7 +94,7 @@ assert_eq 2 "$(/usr/bin/jq -r .version "$M")" "models.json version 2"
 # The checked date moves with every guide refresh: assert its shape, not a fixed day.
 assert_eq 0 "$(/usr/bin/jq -r .checked "$M" | /usr/bin/grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}'; echo $?)" "models.json checked date is an ISO date"
 # Required roles and fallback references are validated as data, independent of today's IDs.
-for role in claude.top claude.strong claude.build claude.lookup claude.research codex.research codex.strong codex.review codex.build codex.screens codex.lookup gemini.strong gemini.build gemini.long_read gemini.mid gemini.lookup gemini.research; do
+for role in claude.top claude.strong claude.build claude.lookup claude.research codex.research codex.strong codex.review codex.build codex.screens codex.lookup gemini.mid gemini.lookup gemini.research; do
   assert_eq 0 "$(/usr/bin/jq -e --arg r "$role" 'getpath($r | split(".")) | strings | length > 0' "$M" >/dev/null 2>&1; echo $?)" "models.json has $role"
 done
 assert_eq 0 "$(/usr/bin/jq -e '.fallbacks[.codex.build] and .fallbacks[.claude.top]' "$M" >/dev/null 2>&1; echo $?)" "fallbacks for codex.build and claude.top"
@@ -117,13 +117,13 @@ assert_contains "$t" "$(routed_model codex build)" "full: sol 6.1"
 assert_contains "$t" "$(routed_model codex screens)" "full: terra"
 assert_contains "$t" "$(routed_model claude top)" "full: fable by full id"
 case "$t" in *[Ff]lash*) fail "full: flash must not appear";; *) pass;; esac
-assert_contains "$t" "| Review | a strong model from another company than the builder: Codex $(routed_model codex strong) · Claude $(routed_model claude strong) · Gemini $(routed_model gemini long_read) |" "full: review row"
+assert_eq "| Review | a strong model from another company than the builder: Codex $(routed_model codex strong) · Claude $(routed_model claude strong) |" "$(printf '%s\n' "$t" | grep '^| Review')" "full: review without retired Gemini role"
 assert_contains "$t" "| Hardest builds (long unattended, or failed twice) | Claude $(routed_model claude top) |" "full: fable row"
 assert_contains "$t" "Claude $(routed_model claude build)" "full: sonnet"
 assert_not_contains "$t" "medium or high, never above" "full: sonnet effort text"
 assert_not_contains "$t" "at high, never low" "full: luna effort text"
 assert_contains "$t" "| Exploration, big reads, web research | Gemini $(routed_model gemini research)" "full: exploration row (Hydrogen, no Argon)"
-assert_contains "$t" "Gemini $(routed_model gemini long_read)" "full: long outputs row"
+assert_not_contains "$t" "gemini-4-argon-high" "full: retired roles are absent"
 assert_contains "$t" "| Screenshots, UI checks | Codex $(routed_model codex screens) |" "full: terra row"
 assert_contains "$t" "| Web pages or email while holding tools that can act | Claude $(routed_model claude strong) |" "full: untrusted row"
 assert_contains "$t" "Codex $(routed_model codex lookup) · Gemini $(routed_model gemini lookup) · Claude $(routed_model claude lookup)" "full: lookups"
@@ -201,7 +201,7 @@ assert_contains "$(row_of "$t" "Second opinion")" "Claude $(routed_model claude 
 assert_contains "$(row_of "$t" "Features")" "Codex $(routed_model codex build)" "codex main: Codex builds"
 assert_contains "$(row_of "$t" "Exploration")" "Gemini $(routed_model gemini research)" "codex main: exploration goes to Hydrogen"
 assert_not_contains "$(row_of "$t" "Exploration")" "no decisions" "codex main: exploration summary makes no decisions"
-assert_contains "$(row_of "$t" "Features")" "Gemini $(routed_model gemini build)" "codex main: Gemini builds"
+assert_not_contains "$(row_of "$t" "Features")" "Gemini" "codex main: retired Gemini build role is omitted"
 assert_contains "$t" "Jules" "codex main: Jules row stays"
 
 # Codex main, Codex only (no Claude plan, no Gemini): no Claude or Gemini anywhere.
@@ -221,14 +221,14 @@ assert_contains "$(row_of "$t" "Review")" "Claude $(routed_model claude strong)"
 printf '{"version":1,"claude_plan":"pro","codex":"none","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"gemini"}' > "$p/profile.json"
 t=$("$RT" --profile "$p/profile.json"); code=$?
 assert_eq 0 "$code" "gemini main: exit 0"
-assert_contains "$(row_of "$t" "Plans")" "Gemini $(routed_model gemini strong)" "gemini main: Plans row names Argon"
+assert_contains "$(row_of "$t" "Plans")" "main session" "gemini main: missing strong role keeps the main session"
 assert_contains "$(row_of "$t" "Review")" "Claude $(routed_model claude strong)" "gemini main: Gemini work goes to Claude when no Codex"
 case "$t" in *[Cc]odex*|*gpt-*|*terra*) fail "gemini main without Codex mentions Codex";; *) pass;; esac
 assert_contains "$(row_of "$t" "Exploration")" "Gemini $(routed_model gemini research)" "gemini main: exploration goes to Hydrogen"
 assert_eq "| Exploration, big reads, web research | Gemini $(routed_model gemini research) |" "$(row_of "$t" "Exploration")" "gemini main: exploration names only the research role"
-/usr/bin/jq '.gemini.research = .gemini.long_read' "$(dirname "$RT")/../rules/models.json" > "$p/models-same.json"
+/usr/bin/jq '.gemini.research = .gemini.long_read' "$REPO_ROOT/tests/fixtures/routing-table/models.json" > "$p/models-same.json"
 t3=$("$RT" --profile "$p/profile.json" --models "$p/models-same.json")
-assert_contains "$(row_of "$t3" "Exploration")" "Gemini $(routed_model gemini long_read)" "research == long read: exploration row uses that model"
+assert_contains "$(row_of "$t3" "Exploration")" "Gemini gemini-4-argon-high" "research == long read: exploration row uses that fixture model"
 case "$(row_of "$t3" "Exploration")" in *"only when it is not enough"*) fail "research == long read: no fallback clause";; *) pass;; esac
 printf '{"version":1,"claude_plan":"pro","codex":"plus","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"gemini"}' > "$p/profile.json"
 t=$("$RT" --profile "$p/profile.json")
@@ -403,7 +403,7 @@ RT=$installed_rt
 mkf max20 pro pro true false false
 t=$("$RT" --profile "$p/profile.json")
 assert_not_contains "$t" "$(routed_model codex screens) (trial)" "shipped Terra trial is labeled"
-assert_not_contains "$t" "$(routed_model gemini strong) (trial)" "shipped Argon trial is labeled"
+assert_not_contains "$t" "gemini-4-argon-high" "shipped retired Gemini roles are absent"
 
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

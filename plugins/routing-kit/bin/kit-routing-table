@@ -125,9 +125,9 @@ codex_screens=$(read_model '.codex.screens') || fail_models
 codex_lookup=$(read_model '.codex.lookup') || fail_models
 codex_research=$(read_model '.codex.research') || codex_research="$codex_build"
 if [ "$gemini" != none ]; then
-  gemini_strong=$(read_model '.gemini.strong') || fail_models
-  gemini_build=$(read_model '.gemini.build') || fail_models
-  gemini_long=$(read_model '.gemini.long_read') || fail_models
+  gemini_strong=$(read_model '.gemini.strong // empty') || gemini_strong=""
+  gemini_build=$(read_model '.gemini.build // empty') || gemini_build=""
+  gemini_long=$(read_model '.gemini.long_read // empty') || gemini_long=""
   gemini_mid=$(read_model '.gemini.mid') || fail_models
   gemini_lookup=$(read_model '.gemini.lookup') || fail_models
   gemini_research=$(read_model '.gemini.research') || fail_models
@@ -172,6 +172,7 @@ $1
 resolve() {
   lane="$1"; model="$2"
   RESOLVED="$model"
+  [ -n "$model" ] || return 0
   case "$lane" in
     claude) rc=$AV_claude_rc; list=$AV_claude ;;
     codex) rc=$AV_codex_rc; list=$AV_codex ;;

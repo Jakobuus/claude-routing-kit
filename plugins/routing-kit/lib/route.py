@@ -44,7 +44,7 @@ def model_for(lane, option_name, models):
         tokens = [t for t in re.findall(r"[a-z]+", model.lower()) if t not in NOT_A_NAME and len(t) > 2]
         if any(re.search(r"\b%s\b" % t, name) for t in tokens):
             return model
-    return roles["build"]
+    return roles.get("build")
 
 
 def installed_model(lane, model, models):

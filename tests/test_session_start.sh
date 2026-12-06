@@ -286,7 +286,7 @@ assert_contains "$out" "## Your routing table" "codex main: table present"
 case "$out" in *"<!--"*) fail "codex main: filter markers left in the output";; *) pass;; esac
 case "$out" in *subagent*|*Subagent*) fail "codex main: the word subagent appears";; *) pass;; esac
 case "$out" in *"claude plugin"*) fail "codex main: claude plugin appears";; *) pass;; esac
-case "$out" in *opus*|*sonnet*|*haiku*|*fable*|*gemini-*|*argon-*|*hydrogen-*|*flash*) fail "codex main: a model of a lane the user lacks appears";; *) pass;; esac
+case "$out" in *opus*|*sonnet*|*haiku*|*fable*|*gemini-*|*flash*) fail "codex main: a model of a lane the user lacks appears";; *) pass;; esac
 case "$out" in *"Hardest builds"*|*"Background workers"*) fail "codex main: Claude-only rules appear";; *) pass;; esac
 assert_contains "$out" "Risky changes" "codex main: shared rules present"
 assert_contains "$out" "Kit commands live in $PLUGIN_ROOT/bin; call them by full path if they are not on PATH." "codex main: kit commands located by full path"
@@ -306,7 +306,7 @@ d=$(mktmp)
 printf '{"version":1,"claude_plan":"pro","codex":"none","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"gemini"}\n' > "$d/profile.json"
 out=$(run_hook "$d")
 case "$out" in *"<!--"*|*subagent*|*"claude plugin"*) fail "gemini main: marker, subagent or claude plugin in output";; *) pass;; esac
-assert_contains "$out" "$(routed_model gemini strong) (or the main session)" "gemini main: Plans row"
+assert_contains "$out" "| Plans, architecture, judgment | Gemini  (or the main session) |" "gemini main: missing strong role keeps the main session"
 assert_contains "$out" "delegating" "gemini main: Gemini lane rules present"
 # Profile with a main agent but no lane: repair line, exit 0.
 printf '{"version":1,"claude_plan":"pro","codex":"none","gemini":"none","jules":false,"kimi":false,"glm":false,"paseo":false,"main_agent":"codex"}\n' > "$d/profile.json"
@@ -334,7 +334,7 @@ assert_eq 1 "$(printf '%s' "$got" | jq '.injectSteps | length')" "adapter emits 
 printf '{"version":1,"claude_plan":"pro","codex":"none","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$d/profile.json"
 got=$(env KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$d" CODEX_HOME="$d/no-codex" "$AGY")
 text=$(printf '%s' "$got" | jq -r '.injectSteps[0].systemMessage.systemMessage')
-assert_contains "$text" "$(routed_model gemini strong) (or the main session)" "adapter forces the Gemini wording"
+assert_contains "$text" "| Plans, architecture, judgment | Gemini  (or the main session) |" "adapter forces the Gemini wording without a strong role"
 case "$text" in *subagent*) fail "adapter text has Claude subagent wording";; *) pass;; esac
 # No profile: still valid JSON, exit 0.
 e=$(mktmp)

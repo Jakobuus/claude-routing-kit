@@ -4,7 +4,7 @@
 Exit 0 when the file is sound, 1 with one line on stderr per first problem,
 2 on usage. Checks: allowed keys only; model ids match the id pattern; effort
 values are in the enum; every fallback target exists and the fallback graph
-has no cycle; every lane keeps its required roles (strong, build, lookup);
+has no cycle; Claude and Codex keep strong/build/lookup; Gemini keeps lookup;
 every routed model is offered by its CLI when kit-models-available knows that
 list (exit 4 there = unknown = skipped). Reads only; never changes a cache.
 Also checks version, required lanes, pricing and calendar dates, paired HTTPS
@@ -124,7 +124,8 @@ def validate(data, guide=(), availability=True):
                 valid = False
             if not valid:
                 raise ValueError('invalid endpoint in ' + family)
-        required = {'build'} if family in {'kimi', 'glm'} else {'strong', 'build', 'lookup'}
+        required = ({'build'} if family in {'kimi', 'glm'} else
+                    {'lookup'} if family == 'gemini' else {'strong', 'build', 'lookup'})
         missing = required - set(lane)
         if missing:
             raise ValueError('lane %s lost role: %s' % (family, ', '.join(sorted(missing))))

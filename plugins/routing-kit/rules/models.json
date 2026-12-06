@@ -17,9 +17,6 @@
     "research": "gpt-6.1-terra"
   },
   "gemini": {
-    "strong": "gemini-4-argon-high",
-    "build": "gemini-4-argon-high",
-    "long_read": "gemini-4-argon-high",
     "mid": "gemini-4-hydrogen-medium",
     "lookup": "gemini-4-hydrogen-low",
     "research": "gemini-4-hydrogen-high"
@@ -106,10 +103,6 @@
     }
   },
   "trials": {
-    "gemini-4-argon-high": {
-      "runs": 5,
-      "ledger": "trials.tsv"
-    },
     "gpt-6.1-terra": {
       "runs": 5,
       "ledger": "trials.tsv"

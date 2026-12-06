@@ -346,6 +346,17 @@ remains once the run is over.
 Blocking hook guards get 10 seconds each. Lines in `hook-errors.log` include timestamps.
 The **Exploration, big reads, web research** row lists available research models.
 
+## What is new in 0.5.1
+
+- **The retired Gemini Argon model is gone from the model table.** Gemini's strong, build and long-read
+  roles stay empty until the weekly model research picks a successor; those rows fall back to the other
+  lanes, sessions no longer print the "not offered" note for it, and the weekly table update passes its
+  check again. A Gemini build without `--model` uses the mid-tier Gemini model.
+- **Gemini builds keep their work under load.** A build's watchdog could run the builder's cleanup
+  early; its copy was kept, but the build reported a failure. Fixed.
+- **Scratch sweeps work on Linux machines with systemd user sessions,** and a stopped Codex build is no
+  longer reported as "not logged in".
+
 ## What is new in 0.5.0
 
 - **More build copies can be proven and deleted.** Changes inside skipped dependency and cache

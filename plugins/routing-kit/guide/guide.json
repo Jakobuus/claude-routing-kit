@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "checked": "2026-11-24",
+  "checked": "2026-12-08",
   "summary": "Claude owns judgment, terminal work and knowledge work. OpenAI owns cheap competent volume. Gemini owns very long context. Fable 5.2 is the strongest model overall (Artificial Analysis Intelligence Index 65), but at max effort it costs $26.54 per index task against $1.27 for GPT-6.1 Sol. Escalate to it; do not default to it.",
   "headline_benches": [
     "Terminal-Bench 4.0",
@@ -394,9 +394,9 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "36 (max effort)",
+          "value": "37 (max effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/claude-haiku-5-5"
         },
         {
           "bench": "AA cost per index task",
@@ -715,7 +715,7 @@
       "family": "gemini",
       "name": "Gemini 4 Carbon",
       "released": "2026-10-28",
-      "price_in": 2,
+      "price_in": 4,
       "price_out": 10,
       "price_note": "rises to 4 / 20 from 1 Dec",
       "use_for": "Google's top model; Ultra and Enterprise plans only in Antigravity",
@@ -772,7 +772,7 @@
       "family": "gemini",
       "name": "Gemini 4 Argon",
       "released": "2026-09-30",
-      "price_in": 2,
+      "price_in": 4,
       "price_out": 10,
       "price_note": "rises to 4 / 20 from 1 Dec",
       "use_for": "Whole-repo reads over 300K tokens; very long single outputs; read-only questions",
@@ -973,7 +973,14 @@
       "price_in": null,
       "price_out": null,
       "use_for": "Newly listed, not yet assessed",
-      "scores": [],
+      "scores": [
+        {
+          "bench": "AA Intelligence Index v5",
+          "value": "62",
+          "run_by": "independent",
+          "source": "https://artificialanalysis.ai/models/gpt-6-2-astra"
+        }
+      ],
       "pros": [],
       "cons": []
     }

@@ -346,6 +346,13 @@ remains once the run is over.
 Blocking hook guards get 10 seconds each. Lines in `hook-errors.log` include timestamps.
 The **Exploration, big reads, web research** row lists available research models.
 
+## What is new in 0.5.3
+
+- **The kit no longer signs in to Google all day.** It asks the Gemini CLI for your quota at most once
+  per 10 minutes and waits 10 minutes after a failed call, keeping the last good answer meanwhile. Each
+  call signs in to Google, so this stops about a thousand sign-ins a day. (0.5.2 was the weekly data
+  refresh.)
+
 ## What is new in 0.5.1
 
 - **The retired Gemini Argon model is gone from the model table.** Gemini's strong, build and long-read

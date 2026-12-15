@@ -66,6 +66,24 @@ reply .8 "$((base+7200+300))"   # well past the tolerance: a new reset
 export QUOTA_NOW=$(date +%s)
 out=$(bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json)
 assert_eq 20 "$(printf '%s' "$out" | jq -r .gemini.five_hour.percent)" 'new reset accepts lower reading'
+# 14/12: every agy start signs in to Google. A failed /quota call is not retried within the TTL, and the last
+# good reply keeps answering; a fresh reply is reused for the TTL too.
+printf '#!/bin/bash\necho x >> "%s"\nexit 3\n' "$T/agy-calls" > "$T/agy-fail"; chmod +x "$T/agy-fail"
+export KIT_AGY_BIN="$T/agy-fail"
+rm -f "$T/agy-calls" "$T/agy-quota.failed"
+reply .4 "$((base+7200+300))"; touch -t 202001010000 "$T/agy-quota.json"
+export QUOTA_NOW=$(date +%s)
+out=$(bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json)
+assert_eq 1 "$(wc -l < "$T/agy-calls" | tr -d ' ')" 'a stale reply asks agy once'
+assert_eq 60 "$(printf '%s' "$out" | jq -r .gemini.five_hour.percent)" 'a failed call keeps the last good reply'
+export QUOTA_NOW=$(date +%s)   # each real run reads the clock; a clock older than the failure mark would retry
+bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json >/dev/null
+assert_eq 1 "$(wc -l < "$T/agy-calls" | tr -d ' ')" 'no second agy call while the failure is fresh'
+rm -f "$T/agy-quota.failed"; reply .4 "$((base+7200+300))"
+export QUOTA_NOW=$(date +%s)   # the reply was written now: an older clock would see it as future-dated and ask again
+bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json >/dev/null
+assert_eq 1 "$(wc -l < "$T/agy-calls" | tr -d ' ')" 'a fresh reply is reused instead of asking agy'
+export KIT_AGY_BIN="$T/missing-agy"
 # Native Codex session cache survives a changing source for sixty seconds.
 printf '%s\n' '{"claude_plan":"none","codex":"pro","gemini":"none","jules":false}' > "$T/profile.json"
 export CODEX_HOME="$T/codex"

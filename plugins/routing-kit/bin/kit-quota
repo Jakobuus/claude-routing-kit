@@ -229,7 +229,9 @@ if [ "$prof_codex" != none ] && [ -z "${QUOTA_CODEX_CMD:-}" ]; then
   else reader_cache_save "$codex_cache_key" "$codex_text" "$codex_json"; fi
 fi
 
-# ---- Gemini: Antigravity /quota, cached for 60 seconds ------------------
+# ---- Gemini: Antigravity /quota, cached for 10 minutes ------------------
+# Every agy start signs in to Google, so it is asked at most once per KIT_AGY_QUOTA_TTL (600 s); after a
+# failed call it waits one TTL and the last good reply keeps answering (14/12: ~1,000 agy sign-ins a day).
 gemini_text='' gemini_json='null'
 if [ "$prof_gemini" != none ] && [ -z "${QUOTA_GEMINI_CMD:-}" ]; then
   gemini_text='Gemini 5h – · wk – · Argon wk – · 3p 5h – · 3p wk –'
@@ -241,7 +243,14 @@ if [ "$prof_gemini" != none ] && [ -z "${QUOTA_GEMINI_CMD:-}" ]; then
     cache_time=$(kit_mtime "$cache")
     [[ $cache_time =~ ^[0-9]+$ ]] && cache_age=$((NOW - cache_time))
   fi
-  if (( cache_age < 0 || cache_age >= 60 )); then
+  agy_ttl=${KIT_AGY_QUOTA_TTL:-600}
+  [[ $agy_ttl =~ ^[0-9]+$ ]] || agy_ttl=600
+  failed_mark="$KIT_HOME/agy-quota.failed" failed_age=999999
+  if [ -f "$failed_mark" ]; then
+    failed_time=$(kit_mtime "$failed_mark")
+    [[ $failed_time =~ ^[0-9]+$ ]] && failed_age=$((NOW - failed_time))
+  fi
+  if (( cache_age < 0 || cache_age >= agy_ttl )) && (( failed_age < 0 || failed_age >= agy_ttl )); then
     if command -v "$agy_bin" >/dev/null 2>&1; then
       mkdir -p "$KIT_HOME"
       tmp=$(mktemp "$KIT_HOME/.agy-quota.XXXXXX")
@@ -263,11 +272,11 @@ PYFETCH
       then fetch_ok=1; else fetch_ok=0; fi
       if [ "$fetch_ok" -eq 1 ] && kit_jq -e '.command.data.groups | type == "array"' "$tmp" >/dev/null 2>&1; then
         mv "$tmp" "$cache"
+        rm -f "$failed_mark"
       else
-        rm -f "$tmp" "$cache"
+        rm -f "$tmp"
+        : > "$failed_mark" 2>/dev/null || true
       fi
-    else
-      rm -f "$cache"
     fi
   fi
   if [ -f "$cache" ]; then

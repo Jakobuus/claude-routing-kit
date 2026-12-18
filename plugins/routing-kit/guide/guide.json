@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "checked": "2026-12-08",
+  "checked": "2026-12-17",
   "summary": "Claude owns judgment, terminal work and knowledge work. OpenAI owns cheap competent volume. Gemini owns very long context. Fable 5.2 is the strongest model overall (Artificial Analysis Intelligence Index 65), but at max effort it costs $26.54 per index task against $1.27 for GPT-6.1 Sol. Escalate to it; do not default to it.",
   "headline_benches": [
     "Terminal-Bench 4.0",
@@ -158,6 +158,12 @@
           "value": "89.3%",
           "run_by": "vendor",
           "source": "https://www.anthropic.com/claude-fable-and-mythos-5-2"
+        },
+        {
+          "bench": "SWE-bench Pro",
+          "value": "93.0%",
+          "run_by": "independent",
+          "source": "https://claudefa.st/blog/models/claude-fable-5-2"
         }
       ],
       "pros": [
@@ -792,9 +798,9 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "50 (high effort)",
+          "value": "51 (high effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/gemini-4-argon"
         },
         {
           "bench": "AA cost per index task",

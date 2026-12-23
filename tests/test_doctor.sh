@@ -3,6 +3,7 @@
 # up to and excluding the end line, joined with "\n", with a trailing "\n".
 cd "$(dirname "$0")/.." || exit 1
 . tests/lib.sh
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 export HOME="$(mktmp)"
 export CODEX_HOME="$(mktmp)"
 export ROUTING_KIT_HOME="$(mktmp)"
@@ -145,6 +146,10 @@ print('gemini: %s tokens at start'%g['input_tokens'])
 PY
 )
 assert_eq "$expected" "$(run --cost "$repos/repo")" "cost totals"
+signed_out=$(mktmp); agy_test_signin "$signed_out" out
+assert_contains "$(KIT_AGY_BIN="$signed_out/agy" run --cost "$repos/repo")" 'gemini: not signed in' 'cost refuses signed-out Gemini'
+agy_test_signin "$signed_out" unknown
+assert_contains "$(KIT_AGY_BIN="$signed_out/agy" run --cost "$repos/repo")" 'gemini: sign-in could not be checked' 'cost starts no Gemini prompt after an unclear sign-in check'
 rm "$stubbin/codex"
 assert_contains "$(run --cost "$repos/repo")" "codex: not installed" "absent Codex"
 rm -f "$DOCTOR_MARKER"

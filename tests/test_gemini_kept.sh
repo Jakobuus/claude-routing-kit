@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 . "$RK_TEST_ROOT/tests/gemini-evidence.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktmp)
@@ -22,6 +23,7 @@ esac
 echo '{"response":"done"}'
 STUB
 chmod +x "$T/bin/agy"
+agy_test_status "$T/bin/agy" build
 for mode in fifo hardlink nested gitfile repointed fsmonitor; do
  out=$(KIT_AGY_MODE="$mode" KIT_AGY_BIN="$T/bin/agy" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name "$mode" --brief "$T/brief" --model stub 2>&1)
  assert_eq 4 "$?" "$mode refused"
@@ -50,6 +52,7 @@ echo unsaved-work > changed
 kill -KILL "$PPID"
 STUB
 chmod +x "$T/bin/agy-kill"
+agy_test_status "$T/bin/agy-kill" build
 ( KIT_AGY_TIMEOUT_GRACE=0 KIT_AGY_BIN="$T/bin/agy-kill" exec "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name killed --brief "$T/brief" --model stub --timeout 3 >/dev/null 2>&1 ) &
 wrapper=$!
 wait "$wrapper" 2>/dev/null
@@ -77,6 +80,7 @@ rm -f ../agent-started
 echo '{"response":"done"}'
 STUB
 chmod +x "$T/bin/agy-forge"
+agy_test_status "$T/bin/agy-forge" build
 KIT_AGY_BIN="$T/bin/agy-forge" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name forged --brief "$T/brief" --model stub >/dev/null 2>&1
 assert_eq 0 "$?" "forged marks: build succeeds"
 run=$(find "$T/home/runs" -mindepth 1 -maxdepth 1 -type d -name '*-forged-*' | head -1)

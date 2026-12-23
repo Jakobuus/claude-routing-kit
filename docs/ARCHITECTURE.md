@@ -110,3 +110,13 @@ Paths below are under `plugins/routing-kit/`. Lifecycle imports go only to earli
 - `scripts/stage-release VERSION` requires clean trees and matching plugin version, builds a filtered
   candidate in the release clone, scans privacy, pushes to staging and waits for its check workflow.
   It prints the exact public push command for a person; it never pushes to public origin itself.
+
+### Gemini sign-in and cached readings
+
+agy runs only on real Gemini use or a check requested by hand. Session start, usage displays and
+routing tables read cached readings. Before a real call `lib/agy_signin.py` asks `agy login --status`
+(20 second limit; no browser). agy's token file is only its fallback for the keyring: never judge by it.
+Signed out returns exit 3; the calling session asks the owner to run `agy` once and sign in.
+If Google cannot answer, exit 4 asks the session to retry later. After a successful Gemini build,
+usage refreshes with its 10 minute cache and failure back-off, and the model list refreshes at
+most once per 24 hours. `kit-quota --refresh gemini` fetches usage by hand regardless of those marks.

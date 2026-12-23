@@ -32,6 +32,7 @@ locked-build --provider kimi|glm --repo DIR --name NAME --brief FILE     # Kimi 
 Run them in the background; each prints the path of its result when it ends. Exit codes: 0 done,
 2 bad input or dirty repo, 3 a tool or login is missing, 4 build or provider error,
 5 (locked-build only: Kimi, GLM) a secret scan or sandbox check refused, 6 (Codex through Paseo) the agent waits for a permission, 124 timeout.
+For Gemini exit 3 with "not signed in", ask the owner to run `agy` and sign in. Do not retry before they sign in.
 For 3, restore the missing tool or login; for 5, resolve the scan or sandbox refusal rather
 than bypassing it; for 6, ask the user for the required permission. Resume only once resolved.
 

@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 t=$(mktmp); src=$t/repo; mkdir "$src" "$t/bin"
 git -C "$src" init -q
@@ -31,6 +32,7 @@ fi
 exit 1
 STUB
 chmod +x "$t/bin/"*
+agy_test_status "$t/bin/agy" build
 for provider in codex gemini; do
  for busy in no yes real; do
   test_home=$(mktmp); log=$test_home/checks

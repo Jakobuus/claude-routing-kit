@@ -7,6 +7,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agy_signin
 
 
 def load(path):
@@ -87,6 +91,11 @@ def setup_checks(kit, homes, drift):
         if not shutil.which(cli):
             add(agent+' installed', False, fix='install '+cli+'; see START-HERE.md')
             continue
+        if agent == 'gemini':
+            add('gemini installed', True)
+            signin = agy_signin.state()
+            add('gemini signed in', signin == 'in', fix='agy (complete sign-in)' if signin == 'out' else 'run this again later: '+agy_signin.UNKNOWN)
+            continue
         if agent == 'jules':
             # Jules has no documented offline-cheap sign-in or version probe.
             add('jules installed', True)
@@ -96,14 +105,11 @@ def setup_checks(kit, homes, drift):
             (err if 'did not answer' in err else 'check '+cli+' --version'))
         if 'did not answer' in err:
             continue
-        command = {'claude': [cli, 'auth', 'status'], 'codex': [cli, 'login', 'status'],
-                   'gemini': [cli, 'models']}[agent]
+        command = {'claude': [cli, 'auth', 'status'], 'codex': [cli, 'login', 'status']}[agent]
         code, out, err = probe(command)
         signed = code == 0
         if agent == 'claude':
             signed = signed and parse_line(out).get('loggedIn') is True
-        elif agent == 'gemini':
-            signed = signed and any(re.match(r'^gemini-[a-z0-9.-]+(?:\s|$)', line.strip()) for line in out.splitlines())
         login = {'claude': 'claude auth login', 'codex': 'codex login', 'gemini': 'agy (complete sign-in)'}[agent]
         add(agent+' signed in', signed, fix=(err+'; ' if 'did not answer' in err else '')+login)
     models = load(root/'rules/models.json')
@@ -321,7 +327,10 @@ def main():
         commands = [('claude',['claude','-p','--output-format','json','--model','claude-haiku-5-5','reply ok']),('codex',['codex','exec','--json','--skip-git-repo-check','-m','gpt-6-luna','reply ok']),('gemini',['agy','--output-format','json','--model','gemini-4-hydrogen-low','-p','reply ok'])]
         for agent, command in commands:
             message = agent+': not installed'
-            if shutil.which(command[0]):
+            signin = agy_signin.state() if agent == 'gemini' and shutil.which(command[0]) else 'in'
+            if signin != 'in':   # a prompt to a signed-out agy opens a browser
+                message = 'gemini: not signed in' if signin == 'out' else 'gemini: sign-in could not be checked'
+            elif shutil.which(command[0]):
                 try:
                     r = subprocess.run(command,cwd=a.cost,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=120,check=True)
                     if agent == 'codex':

@@ -1,4 +1,5 @@
 #!/bin/bash
+[ "${0##*/} $*" != "agy login --status" ] || exit 0
 echo invoked >> "$DOCTOR_MARKER"
 case "${0##*/}" in
   claude) [[ "$*" == *"-p"* && "$*" == *"--output-format json"* ]] || exit 2; file=claude.json ;;

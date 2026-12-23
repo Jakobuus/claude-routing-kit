@@ -288,45 +288,6 @@ if [ "$(out_len)" -gt "$BUDGET" ]; then board_line=""; assemble; fi
 if [ "$(out_len)" -gt "$BUDGET" ]; then doctor_line=""; assemble; fi
 if [ "$(out_len)" -gt "$BUDGET" ]; then kept_line=""; assemble; fi
 
-# Gemini's model list comes from `agy models`, which needs the network: refresh
-# it in the background, detached, at most once per 24 h, and only for a profile
-# that has Gemini. The stamp is written first so a slow or failing agy is not
-# retried on every session start.
-if [ -x "$PLUGIN_ROOT/bin/kit-models-available" ] && kit_python3 - "$PROFILE_PATH" <<'PY' 2>/dev/null
-import json, sys
-g = json.load(open(sys.argv[1])).get('gemini')
-sys.exit(0 if g not in (None, 'none') else 1)
-PY
-then
-  stamp="$KIT_HOME/cache/agy-refresh.stamp"
-  lock="$KIT_HOME/cache/agy-refresh.lock"
-  # Sessions starting together must launch one refresh, not several: take an
-  # atomic lock (mkdir), recheck the stamp inside it, stamp, launch, release. A
-  # lock older than 10 minutes belongs to a dead session and is taken over.
-  have_lock=0
-  if mkdir -p "$KIT_HOME/cache" 2>/dev/null; then
-    if mkdir "$lock" 2>/dev/null; then
-      have_lock=1
-    else
-      lock_age=$(kit_mtime "$lock")
-      case "$lock_age" in ''|*[!0-9]*) lock_age=$(date +%s) ;; esac
-      if [ $(( $(date +%s) - lock_age )) -gt 600 ]; then
-        rmdir "$lock" 2>/dev/null
-        mkdir "$lock" 2>/dev/null && have_lock=1
-      fi
-    fi
-  fi
-  if [ "$have_lock" -eq 1 ]; then
-    now=$(date +%s)
-    last=$(kit_mtime "$stamp")
-    case "$last" in ''|*[!0-9]*) last=0 ;; esac
-    if [ $((now - last)) -ge 86400 ] && : > "$stamp" 2>/dev/null; then
-      ( "$PLUGIN_ROOT/bin/kit-models-available" --refresh gemini </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1
-    fi
-    rmdir "$lock" 2>/dev/null
-  fi
-fi
-
 # The kit's housekeeping (kit-tidy limits itself to one run an hour and returns at once) runs detached,
 # after everything the hook prints is decided: nothing it does can change or delay the output or the exit code.
 if [ -f "$PLUGIN_ROOT/bin/kit-tidy" ] && [ -x "$PLUGIN_ROOT/bin/kit-tidy" ]; then

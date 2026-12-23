@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 . "$RK_TEST_ROOT/tests/gemini-evidence.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktmp)
@@ -23,6 +24,7 @@ case "$KIT_AGY_MODE" in
 esac
 STUB
 chmod +x "$T/bin/agy"
+agy_test_status "$T/bin/agy" build
 for mode in empty multi denied; do
  out=$(env PATH="$T/bin:$PATH" KIT_AGY_ARGS="$T/args" KIT_AGY_MODE="$mode" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo/sub" --name "$mode" --brief "$T/brief" --model stub --effort medium 2>&1)
  code=$?
@@ -77,12 +79,14 @@ cat > "$T/bin/agy" <<STUB
 sleep 30
 touch "$T/timeout-completed"
 STUB
+agy_test_status "$T/bin/agy" build
 cat > "$T/bin/agy-grace" <<'STUB'
 #!/bin/bash
 sleep 2
 echo '{"response":"done"}'
 STUB
 chmod +x "$T/bin/agy-grace"
+agy_test_status "$T/bin/agy-grace" build
 env KIT_AGY_BIN="$T/bin/agy-grace" KIT_AGY_TIMEOUT_GRACE=3 "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$T/repo" --name grace --brief "$T/brief" --model stub --timeout 1 > "$T/grace.out" 2>&1
 assert_eq 0 "$?" 'grace permits late success'
 run=$(find "$T/home/runs" -type d -name '*-grace-*' | head -1)

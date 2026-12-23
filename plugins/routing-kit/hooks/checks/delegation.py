@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Require deliberate model choices when delegating work; fail open on bad input."""
 import json
+import os
+from pathlib import Path
 import re
 import sys
 
@@ -22,6 +24,16 @@ VALUE_OPTIONS = {'--repo', '--name', '--brief', '--model', '-m', '--prompt', '--
                  '--effort', '--thinking', '-c', '--config', '--system-prompt', '--append-system-prompt', '--output-format', '--max-turns'}
 # Commands that only look a name up and never run it.
 LOOKUPS = {'type', 'which', 'hash'}
+
+
+def agy_signed_out():
+    """Only a clear "signed out" stops the call; a check that cannot answer does not."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
+        import agy_signin
+        return agy_signin.state(timeout=5) == 'out'
+    except Exception:
+        return False
 
 
 def substitution_end(text, i):
@@ -243,6 +255,8 @@ def command_reason(words, depth):
         return
     if any(a in HELP_FLAGS and (i == 0 or args[i - 1] not in VALUE_OPTIONS) for i, a in enumerate(args)):
         return
+    if executable == 'agy' and agy_signed_out():
+        return 'Gemini (agy) is not signed in: run `agy` once and sign in, then retry'
     models = []
     for i, arg in enumerate(args):
         for flag in flags:

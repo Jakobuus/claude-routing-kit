@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktmp)
 export ROUTING_KIT_HOME="$T" QUOTA_NOW=2000000000
@@ -69,8 +70,16 @@ assert_eq 20 "$(printf '%s' "$out" | jq -r .gemini.five_hour.percent)" 'new rese
 # 14/12: every agy start signs in to Google. A failed /quota call is not retried within the TTL, and the last
 # good reply keeps answering; a fresh reply is reused for the TTL too.
 printf '#!/bin/bash\necho x >> "%s"\nexit 3\n' "$T/agy-calls" > "$T/agy-fail"; chmod +x "$T/agy-fail"
+agy_test_status "$T/agy-fail"
 export KIT_AGY_BIN="$T/agy-fail"
 rm -f "$T/agy-calls" "$T/agy-quota.failed"
+# 15/12 (owner): by default reading usage never starts agy.
+reply .4 "$((base+7200+300))"; touch -t 202001010000 "$T/agy-quota.json"
+export QUOTA_NOW=$(date +%s)
+out=$(env -u KIT_AGY_QUOTA_REFRESH bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json)
+assert_eq 0 "$(cat "$T/agy-calls" 2>/dev/null | wc -l | tr -d ' ')" 'by default kit-quota starts no agy'
+assert_eq 60 "$(printf '%s' "$out" | jq -r .gemini.five_hour.percent)" 'by default the last reply answers'
+export KIT_AGY_QUOTA_REFRESH=1   # the opt-in refresh path below
 reply .4 "$((base+7200+300))"; touch -t 202001010000 "$T/agy-quota.json"
 export QUOTA_NOW=$(date +%s)
 out=$(bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json)
@@ -83,6 +92,7 @@ rm -f "$T/agy-quota.failed"; reply .4 "$((base+7200+300))"
 export QUOTA_NOW=$(date +%s)   # the reply was written now: an older clock would see it as future-dated and ask again
 bash "$ROOT/plugins/routing-kit/bin/kit-quota" --json >/dev/null
 assert_eq 1 "$(wc -l < "$T/agy-calls" | tr -d ' ')" 'a fresh reply is reused instead of asking agy'
+unset KIT_AGY_QUOTA_REFRESH
 export KIT_AGY_BIN="$T/missing-agy"
 # Native Codex session cache survives a changing source for sixty seconds.
 printf '%s\n' '{"claude_plan":"none","codex":"pro","gemini":"none","jules":false}' > "$T/profile.json"

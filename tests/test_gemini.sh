@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 . "$RK_TEST_ROOT/tests/gemini-evidence.sh"
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 BIN="$ROOT/plugins/routing-kit/bin/kit-gemini-build"
@@ -70,7 +71,8 @@ else
 fi
 SH
 chmod +x "$fake"
-json=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_FIXTURE="$fixture" "$QUOTA" --json)
+agy_test_status "$fake" build-quota
+json=$(env ROUTING_KIT_HOME="$home" KIT_AGY_BIN="$fake" KIT_AGY_FIXTURE="$fixture" "$QUOTA" --refresh gemini --json)
 assert_eq 10 "$(printf '%s' "$json" | jq -r '.gemini.five_hour.percent')" 'Gemini 5h bucket by ID'
 assert_eq 50 "$(printf '%s' "$json" | jq -r '.gemini.week.percent')" 'Gemini weekly bucket by ID'
 assert_eq 30 "$(printf '%s' "$json" | jq -r '.gemini.argon_week.percent')" 'Argon bucket by ID'
@@ -80,7 +82,7 @@ fraction_fixture=$(mktmp)/quota-fraction.json
 jq '(.command.data.groups[0].buckets[] | select(.id == "gemini-5h") | .reset_time) = "2099-01-01T00:00:00.123456789Z" | del(.command.data.groups[0].buckets[] | select(.id == "gemini-weekly") | .remaining_fraction)' "$fixture" > "$fraction_fixture"
 fraction_home=$(mktmp)
 cp "$home/profile.json" "$fraction_home/profile.json"
-fraction_json=$(env ROUTING_KIT_HOME="$fraction_home" KIT_AGY_BIN="$fake" KIT_AGY_FIXTURE="$fraction_fixture" "$QUOTA" --json)
+fraction_json=$(env ROUTING_KIT_HOME="$fraction_home" KIT_AGY_BIN="$fake" KIT_AGY_FIXTURE="$fraction_fixture" "$QUOTA" --refresh gemini --json)
 assert_eq 10 "$(printf '%s' "$fraction_json" | jq -r '.gemini.five_hour.percent')" 'nanosecond reset time parses'
 assert_eq null "$(printf '%s' "$fraction_json" | jq -r '.gemini.week.percent')" 'reset without remaining fraction stays unknown'
 bad_home=$(mktmp)
@@ -157,7 +159,7 @@ quota_home=$(mktmp)
 cp "$home/profile.json" "$quota_home/profile.json"
 quota_marker=$(mktmp)/quota-child
 start=$(date +%s)
-quota_out=$(env ROUTING_KIT_HOME="$quota_home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=quota_timeout KIT_AGY_MARKER="$quota_marker" KIT_AGY_QUOTA_TIMEOUT=1 "$QUOTA" --json)
+quota_out=$(env ROUTING_KIT_HOME="$quota_home" KIT_AGY_BIN="$fake" KIT_AGY_CASE=quota_timeout KIT_AGY_MARKER="$quota_marker" KIT_AGY_QUOTA_TIMEOUT=1 "$QUOTA" --refresh gemini --json)
 elapsed=$(( $(date +%s) - start ))
 assert_eq null "$(printf '%s' "$quota_out" | jq -r '.gemini.five_hour.percent')" 'timed-out quota unknown'
 (( elapsed < 3 )) && pass || fail 'quota fetch exceeded timeout'
@@ -300,6 +302,7 @@ PYSAFE
 printf '{"status":"SUCCESS","response":"done"}\n'
 SH
   chmod +x "$sbindir/agy"
+  agy_test_status "$sbindir/agy" build
   echo edit > "$smarks/brief.md"
   start=$SECONDS
   sout=$(env PATH="$sbindir:/usr/bin:/bin" ROUTING_KIT_HOME="$shome" ROUTING_KIT_MAX_GROWTH_MB=1 KIT_AGY_BIN="$sbindir/agy" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --model stub --repo "$srepo" --name safety --brief "$smarks/brief.md" 2>&1)
@@ -377,6 +380,7 @@ esac
 printf '{"status":"SUCCESS","response":"done"}\n'
 SH
   chmod +x "$sbindir/agy"
+  agy_test_status "$sbindir/agy" build
   build_bin="$BIN"
   if [ "$staging_case" = moved ]; then
     # kit_git deliberately ignores PATH. Instrument an isolated copy only.

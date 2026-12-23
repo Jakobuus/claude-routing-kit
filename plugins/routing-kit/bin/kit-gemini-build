@@ -93,6 +93,7 @@ if [ -z "$MODEL" ]; then
 fi
 agy_bin=${KIT_AGY_BIN:-agy}
 command -v "$agy_bin" >/dev/null 2>&1 || kit_die 3 'no agy on PATH: install Antigravity CLI and log in with agy'
+kit_agy_signed_in "$agy_bin" || exit $?
 BASE=$(kit_git -C "$REPO" rev-parse HEAD 2>/dev/null) || kit_die 2 'no HEAD: commit first'
 REPO=$(kit_git -C "$REPO" rev-parse --show-toplevel) || kit_die 2 'could not resolve source repo'
 run_dir=$(run_export "$REPO" "$NAME") || exit $?
@@ -204,6 +205,27 @@ sleep 0.3
 kill -KILL -"$agy_pid" 2>/dev/null || true
 agy_pid=''
 set +m
+# A completed Gemini call refreshes its readings before returning to the caller.
+if [ "$agy_code" -eq 0 ]; then
+  KIT_AGY_QUOTA_REFRESH=1 "$BIN_DIR/kit-quota" --json </dev/null >/dev/null 2>&1 || true
+  (
+    stamp="$KIT_HOME/cache/agy-refresh.stamp"
+    lock="$KIT_HOME/cache/agy-refresh.lock"
+    mkdir -p "$KIT_HOME/cache" || exit 0
+    if ! mkdir "$lock" 2>/dev/null; then
+      last=$(kit_mtime "$lock")
+      case "$last" in ''|*[!0-9]*) exit 0 ;; esac
+      [ $(( $(date +%s) - last )) -gt 600 ] || exit 0
+      rmdir "$lock" 2>/dev/null && mkdir "$lock" 2>/dev/null || exit 0
+    fi
+    trap 'rmdir "$lock" 2>/dev/null' EXIT
+    last=$(kit_mtime "$stamp")
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    if [ $(( $(date +%s) - last )) -ge 86400 ] && : > "$stamp"; then
+      "$BIN_DIR/kit-models-available" --refresh gemini </dev/null >/dev/null 2>&1 || true
+    fi
+  ) >/dev/null 2>&1 || true
+fi
 # Decode a JSON stream without reading model-named transcript paths.
 "$KIT_PYTHON3_BIN" -B -I - "$run_dir" "$agy_code" <<'PYANSWER'
 import json, pathlib, re, sys

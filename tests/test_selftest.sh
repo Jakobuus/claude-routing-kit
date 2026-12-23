@@ -4,6 +4,7 @@
 # sandbox-exec, real generated Seatbelt profile) -- never a real provider,
 # never the network.
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 PLUGIN_ROOT="$REPO_ROOT/plugins/routing-kit"
 SELFTEST="$PLUGIN_ROOT/bin/kit-selftest"
@@ -343,6 +344,7 @@ printf 'hi\n' > hello.txt
 printf '{"status":"SUCCESS","response":"done"}\n'
 AGY
 chmod +x "$agy_fake"
+agy_test_status "$agy_fake" build
 out=$(env ROUTING_KIT_HOME="$d" KIT_AGY_BIN="$agy_fake" "$RK_TEST_ROOT/tests/with-timeout" 120 "$SELFTEST" 2>&1)
 assert_contains "$out" 'gemini: ok' 'Gemini self-test runs a stub build'
 

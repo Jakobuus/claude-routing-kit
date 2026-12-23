@@ -205,57 +205,18 @@ code=$?
 assert_eq 0 "$code" "missing models.json: hook exits 0"
 assert_eq "routing-kit: rules did not load (invalid profile). Repair: claude plugin update routing-kit@routing-kit" "$out" "missing models.json: existing repair line"
 
-# Gemini refresh: fake agy that counts calls and sleeps 30 s.
-fb=$(mktmp)
-cat > "$fb/agy" <<'EOF'
-#!/bin/bash
-echo "$$" >> "$FAKE_AGY_DIR/pids"
-echo call >> "$FAKE_AGY_DIR/count"
-sleep 30
-touch "$FAKE_AGY_DIR/completed"
-EOF
-chmod +x "$fb/agy"
-d=$(mktmp); mkdir -p "$d/.config/routing-kit"; RK="$d/.config/routing-kit"
-printf '{"version":1,"claude_plan":"pro","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$RK/profile.json"
-start=$SECONDS
-out=$(env FAKE_AGY_DIR="$fb" PATH="$fb:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$RK" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK")
-code=$?
-assert_eq 0 "$code" "gemini hook exits 0"
-assert_contains "$out" "## Your routing table" "gemini hook still prints the table"
-assert_eq no "$([ -e "$fb/completed" ] && echo yes || echo no)" "hook returns before agy completes its 30 s sleep"
-if [ "$((SECONDS-start))" -lt 20 ]; then pass; else fail "hook waited for a 30 s agy refresh"; fi
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
+# 15/12 (owner): by default a session start never starts agy (a signed-out agy opens a Google sign-in tab).
+fz=$(mktmp); printf '#!/bin/bash\necho call >> "%s/count"\n' "$fz" > "$fz/agy"; chmod +x "$fz/agy"
+dz=$(mktmp); mkdir -p "$dz/rk"
+printf '{"version":1,"claude_plan":"pro","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$dz/rk/profile.json"
+env -u KIT_AGY_MODELS_REFRESH PATH="$fz:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$dz/rk" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" >/dev/null 2>&1
 sleep 1
-n=$(grep -c call "$fb/count" 2>/dev/null); n=${n:-0}
-assert_eq 1 "$n" "first hook run starts the refresh once"
-assert_eq 1 "$(ls "$RK/cache" 2>/dev/null | grep -c 'refresh')" "a stamp file is written in cache"
-# No zombie (state Z) left behind by the hook.
-zombies=$(ps -axo stat=,command= | grep -E '^Z' | grep -c "session-start")
-assert_eq 0 "$zombies" "hook leaves no zombie"
-# Second run within 24 h: no new refresh.
-env FAKE_AGY_DIR="$fb" PATH="$fb:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$RK" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" >/dev/null
+n=$(grep -c call "$fz/count" 2>/dev/null); assert_eq 0 "${n:-0}" "by default a session start starts no agy"
+# The removed switch cannot start agy either.
+env KIT_AGY_MODELS_REFRESH=1 PATH="$fz:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$dz/rk" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" >/dev/null 2>&1
 sleep 1
-n=$(grep -c call "$fb/count" 2>/dev/null); n=${n:-0}
-assert_eq 1 "$n" "second run inside 24 h does not start the refresh again"
-# An old stamp (older than 24 h) lets the refresh run again.
-stampf=$(ls "$RK"/cache/*refresh* | head -1)
-touch -t 202001010000 "$stampf"
-env FAKE_AGY_DIR="$fb" PATH="$fb:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$RK" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" >/dev/null
-sleep 1
-n=$(grep -c call "$fb/count" 2>/dev/null); n=${n:-0}
-assert_eq 2 "$n" "a stamp older than 24 h allows a new refresh"
-# Stop only the fake agy processes this test started.
-for pid in $(cat "$fb/pids" 2>/dev/null); do
-  pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null
-done
-
-# A profile without Gemini never starts a refresh.
-d=$(mktmp); mkdir -p "$d/.config/routing-kit"; RK="$d/.config/routing-kit"
-mkprofile "$RK/profile.json" pro plus false false false false
-fb2=$(mktmp); cp "$fb/agy" "$fb2/agy"
-env FAKE_AGY_DIR="$fb2" PATH="$fb2:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$RK" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" CODEX_HOME="$d/codex" "$HOOK" >/dev/null
-sleep 1
-n=$(grep -c call "$fb2/count" 2>/dev/null); n=${n:-0}
-assert_eq 0 "$n" "no Gemini in the profile: no refresh"
+n=$(grep -c call "$fz/count" 2>/dev/null); assert_eq 0 "${n:-0}" "session start ignores the old refresh switch"
 
 # --- Task 4: main_agent filters the rules, the table and the wording --------
 GUIDE_DATE=$(jq -r .checked "$PLUGIN_ROOT/rules/models.json")
@@ -471,58 +432,6 @@ assert_contains "$out" "Kit commands live in " "far too long: bin line kept"
 PLUGIN_ROOT=$installed_plugin
 HOOK="$PLUGIN_ROOT/hooks/session-start"
 unset RK_TEST_MODELS
-
-# --- refresh throttle: atomic lock -------------------------------------------
-mk_gem_home() { # sets RK; fresh kit home with a Gemini profile
-  d=$(mktmp); mkdir -p "$d/.config/routing-kit"; RK="$d/.config/routing-kit"
-  printf '{"version":1,"claude_plan":"pro","gemini":"pro","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$RK/profile.json"
-}
-fb=$(mktmp)
-cat > "$fb/agy" <<'EOF'
-#!/bin/bash
-echo "$$" >> "$FAKE_AGY_DIR/pids"
-echo call >> "$FAKE_AGY_DIR/count"
-sleep 20
-EOF
-chmod +x "$fb/agy"
-stop_fakes() { for pid in $(cat "$1/pids" 2>/dev/null); do pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; done; }
-hook_gem() { env FAKE_AGY_DIR="$1" PATH="$1:$PATH" KIT_GUIDE_TODAY="$GUIDE_DATE" ROUTING_KIT_HOME="$RK" CODEX_HOME="$RK/no-codex" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK"; }
-calls() { n=$(grep -c call "$1/count" 2>/dev/null); echo "${n:-0}"; }
-
-# Many sessions starting together: one refresh.
-mk_gem_home; fc=$(mktmp); cp "$fb/agy" "$fc/agy"
-for i in 1 2 3 4 5 6 7 8; do hook_gem "$fc" >/dev/null 2>&1 & done
-wait
-sleep 1
-assert_eq 1 "$(calls "$fc")" "eight simultaneous session starts launch one refresh"
-[ ! -d "$RK/cache/agy-refresh.lock" ] && pass || fail "lock left behind after the hooks finished"
-stop_fakes "$fc"
-
-# A fresh lock held by another session: no refresh, no stamp.
-mk_gem_home; fc=$(mktmp); cp "$fb/agy" "$fc/agy"
-mkdir -p "$RK/cache/agy-refresh.lock"
-hook_gem "$fc" >/dev/null 2>&1
-sleep 1
-assert_eq 0 "$(calls "$fc")" "a fresh lock blocks the refresh"
-[ ! -e "$RK/cache/agy-refresh.stamp" ] && pass || fail "stamp written while another session held the lock"
-[ -d "$RK/cache/agy-refresh.lock" ] && pass || fail "someone else's fresh lock was removed"
-
-# A stale lock (older than 10 minutes) is taken over.
-mk_gem_home; fc=$(mktmp); cp "$fb/agy" "$fc/agy"
-mkdir -p "$RK/cache/agy-refresh.lock"; touch -t 202001010000 "$RK/cache/agy-refresh.lock"
-hook_gem "$fc" >/dev/null 2>&1
-sleep 1
-assert_eq 1 "$(calls "$fc")" "a stale lock is taken over and the refresh runs"
-[ ! -d "$RK/cache/agy-refresh.lock" ] && pass || fail "taken-over lock not released"
-stop_fakes "$fc"
-
-# The stamp is rechecked inside the lock: a stamp written meanwhile means no refresh.
-mk_gem_home; fc=$(mktmp); cp "$fb/agy" "$fc/agy"
-mkdir -p "$RK/cache"; : > "$RK/cache/agy-refresh.stamp"
-hook_gem "$fc" >/dev/null 2>&1
-sleep 1
-assert_eq 0 "$(calls "$fc")" "a fresh stamp means no refresh"
-[ ! -d "$RK/cache/agy-refresh.lock" ] && pass || fail "lock left behind when the stamp was fresh"
 
 # --- agent-neutral not-set-up message -----------------------------------------
 NEUTRAL="routing-kit is installed but not set up yet. Give your agent START-HERE.md from https://github.com/Jakobuus/claude-routing-kit and ask it to set up routing-kit."

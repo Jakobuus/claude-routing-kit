@@ -28,11 +28,13 @@ def write(path,data):
 profile={'version':1,'main_agent':'claude','claude_plan':'pro','codex':'plus','gemini':'pro','jules':True,'paseo':True,'codex_build_transport':'paseo'}
 script='''#!/bin/bash
 name=${0##*/}
+[ "$name" != agy ] || echo "$*" >> "$HOME/agy-calls"
 [ "${HANG:-}" != "$name" ] || { sleep 30; exit; }
 [ "$1" != --version ] || { echo "$name 1.2.3"; exit; }
 case "$name:$1" in
 claude:auth) [ "${BAD_AUTH:-}" = claude ] && echo '{"loggedIn":false}' || echo '{"loggedIn":true}' ;;
 codex:login) [ "${BAD_AUTH:-}" != codex ] || exit 1; echo 'Logged in using ChatGPT' ;;
+agy:login) [ "${BAD_AUTH:-}" != agy ] || { echo 'Error: not signed in' >&2; exit 1; } ;;
 agy:models) [ "${BAD_AUTH:-}" != gemini ] || exit 1; echo 'gemini-4-argon-high Model' ;;
 paseo:status) [ "${BAD_STATUS:-}" != yes ] || exit 1; echo '{"localDaemon":"'"${DAEMON:-running}"'","providers":[{"provider":"claude","available":true},{"provider":"codex","available":true},{"provider":"gemini","available":true}]}' ;;
 paseo:plugin) echo 'PLUGIN STATUS ENABLED SOURCE DIRECTORY'; echo "${PILL_NAME:-routing-kit-pill} ${PILL:-running} yes local ${PILL_PATH:-/plugins/paseo-pill}" ;;
@@ -66,7 +68,9 @@ reset()
 r=run('--setup'); check(r.returncode==0 and r.stdout.rstrip().endswith('setup: all ok'),'healthy setup exit and summary')
 check(all(s.startswith('ok    ') for s in r.stdout.splitlines()[:-1]),'healthy checks all ok')
 check('1.2.3' in r.stdout,'versions shown')
-for agent,login in [('claude','claude auth login'),('codex','codex login'),('gemini','agy')]:
+check(set((home/'agy-calls').read_text().splitlines())=={'login --status'},'setup asks agy only whether it is signed in')
+r=run('--setup',BAD_AUTH='agy'); check(r.returncode==1 and 'gemini signed in: agy' in r.stdout,'Gemini signed out'); reset()
+for agent,login in [('claude','claude auth login'),('codex','codex login')]:
     r=run('--setup',BAD_AUTH=agent); check(r.returncode==1 and login in r.stdout and sum(s.startswith('fix   ') for s in r.stdout.splitlines())==1,agent+' signed out')
 p=dict(profile,gemini='none'); write(kit/'profile.json',p); (bins/'agy').rename(bins/'agy.off')
 r=run('--setup'); check('gemini' not in r.stdout and r.returncode==0,'unused Gemini omitted'); (bins/'agy.off').rename(bins/'agy'); reset()

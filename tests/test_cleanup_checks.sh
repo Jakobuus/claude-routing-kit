@@ -9,6 +9,7 @@
 # Cases run the shared function directly, then through each builder with stubs: direct Codex,
 # Gemini, locked-build (macOS) and kit-selftest. Every kit home is a temp dir.
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 BIN="$ROOT/plugins/routing-kit/bin"
 LSOF_REAL=$(command -v lsof 2>/dev/null)
@@ -494,6 +495,7 @@ mk_agy() { # BODY
   b=$(mktmp)
   printf '#!/bin/bash\n%s\necho '"'"'{"response":"done"}'"'"'\n' "$1" > "$b/agy"
   chmod +x "$b/agy"
+  agy_test_status "$b/agy" build
   echo "$b/agy"
 }
 home=$(mktmp)

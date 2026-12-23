@@ -3,6 +3,7 @@
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 cache_home="${ROUTING_KIT_HOME:-${KIT_HOME:-$HOME/.config/routing-kit}}"
+. "$SCRIPT_DIR/kit-common"
 refresh=false
 if [ "${1:-}" = --refresh ]; then refresh=true; shift; fi
 [ $# -eq 1 ] || exit 4
@@ -16,12 +17,13 @@ case "$1" in
   gemini)
     file="$cache_home/cache/agy-models.txt"
     if [ "$refresh" = true ]; then
+      kit_agy_signed_in || exit $?
       mkdir -p "$cache_home/cache" || exit 4
       tmp=$(mktemp "$cache_home/cache/agy-models.XXXXXX") || exit 4
       trap 'rm -f "$tmp" "$tmp.raw"' EXIT
       # From the kit's cache folder, never the caller's: an untrusted project folder
       # could carry an agy config of its own.
-      if (cd "$cache_home/cache" && agy models </dev/null) > "$tmp.raw" 2>/dev/null; then
+      if (cd "$cache_home/cache" && kit_agy_run 30 "${KIT_AGY_BIN:-agy}" models) > "$tmp.raw" 2>/dev/null; then
         LC_ALL=C awk '$1 ~ /^[a-z0-9][a-z0-9.-]*$/ && length($1)>=3 && length($1)<=61 {print $1}' "$tmp.raw" > "$tmp"
         [ ! -s "$tmp" ] || mv "$tmp" "$file" || exit 4
       fi

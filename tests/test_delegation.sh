@@ -7,6 +7,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 . "$ROOT/plugins/routing-kit/bin/kit-common"
 CHECK="$ROOT/plugins/routing-kit/hooks/checks/delegation.py"
 
+. "$ROOT/tests/agy-auth.sh"
+agy_dir=$(mktmp); agy_test_signin "$agy_dir" in; export KIT_AGY_BIN="$agy_dir/agy"
 KHOME=$(mktmp)
 printf '{"version":1,"claude_plan":"pro","codex":"none","jules":false,"kimi":false,"glm":false,"paseo":false}\n' > "$KHOME/profile.json"
 
@@ -203,5 +205,11 @@ expect_allow "deeply nested JSON fails open" "$DEEP"
 expect_allow "agy effort in model name" "$(ev_shell claude Bash 'agy --dangerously-skip-permissions --model gemini-4-argon-high --output-format json -p "x"')"
 expect_allow "agy-build effort in model name" "$(ev_shell claude Bash 'agy-build --repo /r --name n --brief /b.md --model gemini-4-hydrogen-medium')"
 expect_allow "agy without effort anywhere" "$(ev_shell claude Bash 'agy --model gemini-4-argon -p x')"
+agy_test_signin "$agy_dir" out
+expect_deny 'signed-out agy prompt' "$(ev_shell claude Bash 'agy --model gemini -p x')" 'Gemini (agy) is not signed in'
+agy_test_signin "$agy_dir" unknown
+expect_allow 'a sign-in check without an answer does not stop the call' "$(ev_shell claude Bash 'agy --model gemini -p x')"
+agy_test_signin "$agy_dir" in
+expect_allow 'signed-in agy prompt' "$(ev_shell claude Bash 'agy --model gemini -p x')"
 echo "PASS $PASS_COUNT / FAIL $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

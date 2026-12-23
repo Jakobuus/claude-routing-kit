@@ -1,5 +1,5 @@
 #!/bin/bash
-# kit-quota [--json] — one-line (or one-JSON-object) view of every lane's
+# kit-quota [--json] [--refresh gemini] -- one-line (or one-JSON-object) view of every lane's
 # usage, in the same spirit as ~/.claude/bin/quota, built entirely from
 # sources this kit is allowed to touch:
 #   Claude   $KIT_HOME/claude-limits.json, written by kit-statusline from
@@ -7,6 +7,8 @@
 #            endpoint -- that would breach the Consumer Terms).
 #   Codex    the newest ~/.codex/sessions/**/*.jsonl line that carries
 #            rate_limits (ported window-picking logic from codex-usage).
+#   Gemini  the last reading a real Gemini use produced. Nothing asks agy in
+#            the background. Use --refresh gemini to ask for a reading by hand.
 #   Jules    `jules remote list --session` (ported table-parsing logic
 #            from jules-usage; daily limit from profile or environment override; defaults to 100).
 #   Kimi/GLM the token and cost sums of $KIT_HOME/ledger.tsv's locked-build
@@ -16,7 +18,7 @@
 # entirely and reported as null under --json. A lane whose data could not
 # be read (missing file, malformed JSON, no jules on PATH, ...) shows as
 # "–" in the text and null under --json -- this script always exits 0
-# once its own flags are valid; a friend's dashboard must never go blank
+# unless a by-hand refresh cannot check sign-in; a friend's dashboard must never go blank
 # because one provider's data was unreadable.
 #
 # bash 3.2 compatible: no mapfile, no ${x,,}, no associative arrays.
@@ -39,11 +41,17 @@ case "${1:-}" in
 esac
 
 AS_JSON=0
-case "${1:-}" in
-  '') ;;
-  --json) AS_JSON=1 ;;
-  *) kit_die 2 "usage: kit-quota [--json]" ;;
-esac
+REFRESH_GEMINI=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) AS_JSON=1; shift ;;
+    --refresh) [ "${2:-}" = gemini ] || kit_die 2 'usage: kit-quota [--json] [--refresh gemini]'; REFRESH_GEMINI=1; shift 2 ;;
+    *) kit_die 2 'usage: kit-quota [--json] [--refresh gemini]' ;;
+  esac
+done
+if [ "$REFRESH_GEMINI" -eq 1 ]; then
+  kit_agy_signed_in || exit $?
+fi
 
 NOW=${QUOTA_NOW:-$(date +%s)}
 CODEX_SESSIONS="${CODEX_HOME:-$HOME/.codex}/sessions"
@@ -233,7 +241,7 @@ fi
 # Every agy start signs in to Google, so it is asked at most once per KIT_AGY_QUOTA_TTL (600 s); after a
 # failed call it waits one TTL and the last good reply keeps answering (14/12: ~1,000 agy sign-ins a day).
 gemini_text='' gemini_json='null'
-if [ "$prof_gemini" != none ] && [ -z "${QUOTA_GEMINI_CMD:-}" ]; then
+if [ "$REFRESH_GEMINI" -eq 1 ] || { [ "$prof_gemini" != none ] && [ -z "${QUOTA_GEMINI_CMD:-}" ]; }; then
   gemini_text='Gemini 5h – · wk – · Argon wk – · 3p 5h – · 3p wk –'
   gemini_json='{"five_hour":null,"week":null,"argon_week":null,"third_party_five_hour":null,"third_party_week":null}'
   agy_bin=${KIT_AGY_BIN:-agy}
@@ -250,8 +258,9 @@ if [ "$prof_gemini" != none ] && [ -z "${QUOTA_GEMINI_CMD:-}" ]; then
     failed_time=$(kit_mtime "$failed_mark")
     [[ $failed_time =~ ^[0-9]+$ ]] && failed_age=$((NOW - failed_time))
   fi
-  if (( cache_age < 0 || cache_age >= agy_ttl )) && (( failed_age < 0 || failed_age >= agy_ttl )); then
-    if command -v "$agy_bin" >/dev/null 2>&1; then
+  # Real use respects the TTL and failure back-off; a by-hand refresh fetches now.
+  if [ "$REFRESH_GEMINI" -eq 1 ] || { [ "${KIT_AGY_QUOTA_REFRESH:-}" = 1 ] && (( cache_age < 0 || cache_age >= agy_ttl )) && (( failed_age < 0 || failed_age >= agy_ttl )); }; then
+    if command -v "$agy_bin" >/dev/null 2>&1 && { [ "$REFRESH_GEMINI" -eq 1 ] || kit_agy_signed_in "$agy_bin" >/dev/null 2>&1; }; then
       mkdir -p "$KIT_HOME"
       tmp=$(mktemp "$KIT_HOME/.agy-quota.XXXXXX")
       quota_timeout=${KIT_AGY_QUOTA_TIMEOUT:-30}

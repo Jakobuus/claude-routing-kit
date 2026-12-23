@@ -346,6 +346,17 @@ remains once the run is over.
 Blocking hook guards get 10 seconds each. Lines in `hook-errors.log` include timestamps.
 The **Exploration, big reads, web research** row lists available research models.
 
+## What is new in 0.5.5
+
+- **Gemini starts only when you use it.** Session start and usage displays read saved answers, so nothing
+  signs in to Google in the background any more.
+- **Signed out of Gemini? Your session asks you.** Before a Gemini call the kit asks the Gemini CLI whether
+  you are signed in, which never opens a browser. If you are not, you are asked to run `agy` once and sign
+  in, then retry.
+- A successful Gemini build updates usage, and the model list at most once a day.
+  Use `kit-quota --refresh gemini` to update usage by hand.
+- 0.5.4 was the weekly model-table update; it is included.
+
 ## What is new in 0.5.3
 
 - **The kit no longer signs in to Google all day.** It asks the Gemini CLI for your quota at most once

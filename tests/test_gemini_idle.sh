@@ -1,5 +1,6 @@
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
+. "$RK_TEST_ROOT/tests/agy-auth.sh"
 . "$RK_TEST_ROOT/tests/gemini-evidence.sh"
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 BIN="$ROOT/plugins/routing-kit/bin/kit-gemini-build"
@@ -21,6 +22,7 @@ else
 fi
 STUB
 chmod +x "$fake"
+agy_test_status "$fake" build
 for value in 0 -1 1.5 abc ''; do
 assert_exit 2 "reject idle value $value" -- env ROUTING_KIT_HOME="$home" KIT_AGY_IDLE_SECS="$value" "$RK_TEST_ROOT/tests/with-timeout" 120 "$GEMINI_BUILD" --repo "$repo" --name invalid --brief "$brief"
 done

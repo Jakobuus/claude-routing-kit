@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "checked": "2026-12-17",
+  "checked": "2026-12-25",
   "summary": "Claude owns judgment, terminal work and knowledge work. OpenAI owns cheap competent volume. Gemini owns very long context. Fable 5.2 is the strongest model overall (Artificial Analysis Intelligence Index 65), but at max effort it costs $26.54 per index task against $1.27 for GPT-6.1 Sol. Escalate to it; do not default to it.",
   "headline_benches": [
     "Terminal-Bench 4.0",
@@ -119,9 +119,9 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "65 (max effort)",
+          "value": "62 (max effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/claude-fable-5-2"
         },
         {
           "bench": "AA cost per index task",
@@ -235,9 +235,9 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "59 (max effort)",
+          "value": "55 (max effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/claude-opus-5-5"
         },
         {
           "bench": "AA cost per index task",
@@ -327,9 +327,9 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "55 (max effort)",
+          "value": "52 (max effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/claude-sonnet-5-5"
         },
         {
           "bench": "AA cost per index task",
@@ -400,7 +400,7 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "37 (max effort)",
+          "value": "34 (max effort)",
           "run_by": "independent",
           "source": "https://artificialanalysis.ai/models/claude-haiku-5-5"
         },
@@ -620,9 +620,9 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "51 (max effort)",
+          "value": "47 (max effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/gpt-6-1-terra"
         },
         {
           "bench": "AA cost per index task",
@@ -688,9 +688,9 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "28 (max effort)",
+          "value": "24 (max effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/gpt-6-luna"
         },
         {
           "bench": "AA cost per index task",
@@ -747,9 +747,9 @@
         },
         {
           "bench": "AA cost per index task",
-          "value": "$5.48 (high effort)",
+          "value": "$8.75 (high effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/gemini-4-carbon"
         }
       ],
       "pros": [
@@ -887,15 +887,15 @@
         },
         {
           "bench": "AA Intelligence Index v5",
-          "value": "54 (xhigh effort)",
+          "value": "51 (xhigh effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/gemini-4-hydrogen"
         },
         {
           "bench": "AA cost per index task",
-          "value": "$3.16 (xhigh effort)",
+          "value": "$3.74 (xhigh effort)",
           "run_by": "independent",
-          "source": "https://artificialanalysis.ai/leaderboards/models"
+          "source": "https://artificialanalysis.ai/models/gemini-4-hydrogen"
         }
       ],
       "pros": [
@@ -985,6 +985,12 @@
           "value": "62",
           "run_by": "independent",
           "source": "https://artificialanalysis.ai/models/gpt-6-2-astra"
+        },
+        {
+          "bench": "CodeRabbit bug coverage",
+          "value": "69.9%",
+          "run_by": "vendor",
+          "source": "https://www.coderabbit.ai/blog/gpt-6-3-astra-code-review"
         }
       ],
       "pros": [],
